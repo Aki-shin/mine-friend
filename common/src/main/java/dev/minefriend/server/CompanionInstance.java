@@ -119,6 +119,7 @@ public final class CompanionInstance {
     private long lastMinorDamageEventMs = 0L;
     private long lastDrownEventMs = 0L;
     private long lastConsumedBuildSeq = 0L;
+    private final ActionStallTracker actionStallTracker = new ActionStallTracker();
     private long lastGoalEvalMs = 0L;
     private java.util.UUID lastObservedFriendUuid = null;
     private String lastObservedFriendDim = "";
@@ -779,6 +780,7 @@ public final class CompanionInstance {
         pendingPickupCounts.clear();
         pendingPickupFrom = "";
         lastHealth = -1.0f;
+        actionStallTracker.reset();
         jsBrain.clearTaskQueueSilently();
         jsBrain.clearTransientGoalParams(false);
         config.saveSync();
@@ -846,6 +848,7 @@ public final class CompanionInstance {
         pendingPickupCounts.clear();
         pendingPickupFrom = "";
         lastHealth = -1.0f;
+        actionStallTracker.reset();
     }
 
     private void stopActiveVoiceOutput() {
@@ -987,6 +990,7 @@ public final class CompanionInstance {
 
         if (awaitingRespawn || companion.isDeadOrDying()) {
             discardOverheadDisplay();
+            actionStallTracker.reset();
             if (companion.deathTime >= 20 || companion.isRemoved()) {
                 if (fakeConnection != null) {
                     fakeConnection.markClosed();
@@ -1015,6 +1019,7 @@ public final class CompanionInstance {
             companion = null;
             fakeConnection = null;
             lastHealth = -1.0f;
+            actionStallTracker.reset();
             jsBrain.clearTaskQueueWithNotice("removed_externally");
             jsBrain.clearTransientGoalParams(false);
             config.saveSync();
@@ -1149,6 +1154,7 @@ public final class CompanionInstance {
             }
             tickHostileNoticed(companion, nowMs);
             tickNovelBlockSeen(companion, nowMs);
+            tickActionStallWatchdog(companion, nowMs);
         }
 
         companion.tickGesture(human);
@@ -1397,6 +1403,93 @@ public final class CompanionInstance {
         eventBus.publish("friend_state_changed",
                 human.getGameProfile().getName() + " physical state changed: " + changes.toString(),
                 evData);
+    }
+
+    private void tickActionStallWatchdog(CompanionServerPlayer bot, long nowMs) {
+        if (bot == null || !eventBus.hasActiveWaiter()) {
+            actionStallTracker.reset();
+            return;
+        }
+        String branch = jsBrain != null ? jsBrain.getActiveBranchName() : "idle";
+        int qSize = jsBrain != null ? jsBrain.getTaskQueueSize() : 0;
+        boolean activeWork = qSize > 0 || !isPassiveBranch(branch);
+        boolean sleeping = bot.isSleeping();
+        boolean containerOpen = bot.containerMenu != bot.inventoryMenu;
+
+        long totalBroken = 0L;
+        long totalPlaced = 0L;
+        if (hardwareBridge != null) {
+            var snap = hardwareBridge.snapshotActionTelemetry();
+            if (snap != null) {
+                if (snap.blocksBroken() != null) {
+                    for (long v : snap.blocksBroken().values()) totalBroken += v;
+                }
+                if (snap.blocksPlaced() != null) {
+                    for (long v : snap.blocksPlaced().values()) totalPlaced += v;
+                }
+            }
+        }
+        long invHash = computeInventoryFingerprint(bot);
+
+        long stalledSec = actionStallTracker.sample(
+                nowMs, activeWork, sleeping, containerOpen, branch,
+                bot.getX(), bot.getY(), bot.getZ(),
+                totalBroken, totalPlaced, invHash
+        );
+        if (stalledSec <= 0L) return;
+
+        JsonObject d = new JsonObject();
+        d.addProperty("active_branch", branch);
+        d.addProperty("task_queue_size", qSize);
+        d.addProperty("no_progress_sec", stalledSec);
+        JsonArray pos = new JsonArray();
+        pos.add(Math.round(bot.getX() * 10.0) / 10.0);
+        pos.add(Math.round(bot.getY() * 10.0) / 10.0);
+        pos.add(Math.round(bot.getZ() * 10.0) / 10.0);
+        d.add("pos", pos);
+        var mainStack = bot.getMainHandItem();
+        String mainId = mainStack.isEmpty() ? "empty" : BuiltInRegistries.ITEM.getKey(mainStack.getItem()).toString();
+        d.addProperty("main_hand", mainId);
+        d.addProperty("container_open", containerOpen);
+        d.addProperty("in_water", bot.isInWater());
+        d.addProperty("on_ground", bot.onGround());
+        eventBus.publish("action_stalled",
+                "No physical progress for " + stalledSec + "s during '" + branch + "'",
+                d);
+    }
+
+    private static long computeInventoryFingerprint(CompanionServerPlayer bot) {
+        var inv = bot.getInventory();
+        long h = 1125899906842597L;
+        h = 31L * h + inv.selected;
+        for (int i = 0; i < inv.items.size(); i++) {
+            var s = inv.items.get(i);
+            if (!s.isEmpty()) {
+                h = 31L * h + i;
+                h = 31L * h + BuiltInRegistries.ITEM.getKey(s.getItem()).toString().hashCode();
+                h = 31L * h + s.getCount();
+                h = 31L * h + s.getDamageValue();
+            }
+        }
+        for (int i = 0; i < inv.offhand.size(); i++) {
+            var s = inv.offhand.get(i);
+            if (!s.isEmpty()) {
+                h = 31L * h + (100 + i);
+                h = 31L * h + BuiltInRegistries.ITEM.getKey(s.getItem()).toString().hashCode();
+                h = 31L * h + s.getCount();
+                h = 31L * h + s.getDamageValue();
+            }
+        }
+        for (int i = 0; i < inv.armor.size(); i++) {
+            var s = inv.armor.get(i);
+            if (!s.isEmpty()) {
+                h = 31L * h + (200 + i);
+                h = 31L * h + BuiltInRegistries.ITEM.getKey(s.getItem()).toString().hashCode();
+                h = 31L * h + s.getCount();
+                h = 31L * h + s.getDamageValue();
+            }
+        }
+        return h;
     }
 
     private void tickHostileNoticed(CompanionServerPlayer bot, long nowMs) {

@@ -569,6 +569,7 @@ export interface BotContext {
     useItemOnce(hand: "main" | "off"): boolean;
     attackEntity(entityId: number): boolean;
     interactEntity(entityId: number, hand: "main" | "off", sneak?: boolean): boolean;
+    /** Advances mining on the target block face for 1 tick (checks LOS to block center or target face). Returns `true` ONLY on the tick the block breaks (or if already air); returns `false` on every intermediate mining tick as well as out-of-reach/occluded attempts — do NOT abort solely because intermediate ticks return `false`. */
     mineBlockFace(x: number, y: number, z: number, face: DirectionName): boolean;
     abortMine(): void;
     interactBlockFace(x: number, y: number, z: number, face: DirectionName, hitX: number, hitY: number, hitZ: number, hand: "main" | "off", insideBlock: boolean): boolean;

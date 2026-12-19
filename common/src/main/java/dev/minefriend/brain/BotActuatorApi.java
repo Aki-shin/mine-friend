@@ -194,13 +194,18 @@ public final class BotActuatorApi {
             state.serverMiningProgress = 0.0f;
             return true;
         }
+        Direction dir = BridgeTickState.parseDirection(face);
         BlockHitResult losHit = level.clip(new ClipContext(
                 player.getEyePosition(), Vec3.atCenterOf(bp), ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, player));
         if (losHit.getType() == HitResult.Type.BLOCK && !losHit.getBlockPos().equals(bp)) {
-            return false;
+            Vec3 faceTarget = Vec3.atCenterOf(bp).add(dir.getStepX() * 0.45, dir.getStepY() * 0.45, dir.getStepZ() * 0.45);
+            BlockHitResult faceHit = level.clip(new ClipContext(
+                    player.getEyePosition(), faceTarget, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, player));
+            if (faceHit.getType() == HitResult.Type.BLOCK && !faceHit.getBlockPos().equals(bp)) {
+                return false;
+            }
         }
         String targetBlockId = BridgeTickState.blockId(st.getBlock());
-        Direction dir = BridgeTickState.parseDirection(face);
         state.minedBlockThisTick = true;
 
         if (state.serverMode && player instanceof CompanionServerPlayer sp) {

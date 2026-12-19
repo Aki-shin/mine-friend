@@ -30,7 +30,7 @@ public final class EventBusQueue {
     private static final DateTimeFormatter TIME_FMT = DateTimeFormatter.ofPattern("HH:mm:ss");
     private static final Set<String> CRITICAL_EVENT_TYPES = Set.of(
             "companion_died", "world_left", "chat_message", "voice_utterance", "self_goal_ready",
-            "auto_respawned", "queue_dropped", "task_stalled", "internal_signal", "queue_completed"
+            "auto_respawned", "queue_dropped", "task_stalled", "action_stalled", "internal_signal", "queue_completed"
     );
 
     private static final class CursorState {
