@@ -1,118 +1,89 @@
 <div align="center">
 
-![MineFriend — An AI friend that lives in your Minecraft 1.21.1 world](docs/images/hero-banner.png)
+![MineFriend](docs/images/hero-banner.png)
 
 # MineFriend
 
-**An AI friend that actually lives in your Minecraft `1.21.1` world.**
-It spawns knowing nothing, learns your modpack by exploring and writing its own skills, and talks with you in 3D proximity voice — powered by your existing AI subscription with **\$0 in API bills**.
+Minecraft `1.21.1` AI companion mod (NeoForge & Fabric) with an embedded MCP server, a 20 Hz sandboxed Rhino JavaScript runtime, and optional local 3D voice.
 
 [![Minecraft 1.21.1](https://img.shields.io/badge/Minecraft-1.21.1-55aa55?style=flat-square)](https://www.minecraft.net/)
 [![Loaders](https://img.shields.io/badge/Loaders-NeoForge%20%7C%20Fabric-e07a3b?style=flat-square)](https://github.com/Aki-shin/mine-friend/releases)
 [![Java 21](https://img.shields.io/badge/Java-21-007396?style=flat-square)](https://adoptium.net/)
 [![MCP](https://img.shields.io/badge/Protocol-MCP-0ea5e9?style=flat-square)](https://modelcontextprotocol.io/)
-[![Zero Paid APIs](https://img.shields.io/badge/API%20Cost-%240%20Extra-8b5cf6?style=flat-square)](#why-try-minefriend)
 [![License: MIT](https://img.shields.io/badge/License-MIT-f59e0b?style=flat-square)](LICENSE)
 
-[**Download v3.6.1**](https://github.com/Aki-shin/mine-friend/releases/latest) · [**Quick Start**](#-quick-start-in-2-minutes) · [**How It Works**](#-how-it-works) · [**Comparison**](#-how-it-compares) · [**Benchmarks**](#-built-for-real-servers) · [**Tech Reference**](#-technical-reference)
+[Releases](https://github.com/Aki-shin/mine-friend/releases/latest) · [How it works](#how-it-works) · [Features](#features) · [Influences](#influences) · [Comparison](#comparison) · [Quick start](#quick-start) · [Reference](#technical-reference)
 
 </div>
 
 ---
 
-## Why Try MineFriend?
+## Overview
 
-Most Minecraft AI bots are either rigid vanilla scripts that break the moment you add mods, or slow API-key wrappers that talk like customer support. MineFriend is built to feel different:
+MineFriend embeds a server-side companion body, a sandboxed JavaScript engine, and a Model Context Protocol (MCP) server directly inside Minecraft. You connect an MCP client you already use (Antigravity, Claude Code, Codex, or any compatible host) instead of running external Python/Node.js bridges or paying for separate API keys.
 
-- **Starts Blank. Learns Any Modpack.** — Spawns *Tabula Rasa* with zero hardcoded recipes or mod assumptions. It probes unfamiliar blocks, containers, and machines live, then writes, tests, and hot-reloads its own reusable JavaScript skills.
-- **A Living Friend, Not a Chatbot.** — No *"How can I help you today?"*. Persistent memory, mood, independent drives (`curiosity`, `boredom`, `autonomy`), opinions, and natural habituation let personality emerge over time.
-- **One JAR. Zero Paid APIs.** — No Python, no Node.js, no Baritone, no OpenAI or ElevenLabs bills. Drop one JAR into `mods/`, connect **Antigravity**, **Claude Code**, or **Codex**, and optionally add **100% offline 3D voice** via Simple Voice Chat + Piper.
-- **Real-Time 20 Hz Body.** — Survival reflexes and movement run inside the game tick (`< 1 ms`), while your AI thinks asynchronously without ever freezing the server.
+New companions start in **`tabula_rasa`**: a blank 20 Hz kernel with no hardcoded vanilla recipes, block IDs, or scripted behaviors. They observe the world, inspect unknown blocks and mod recipes live, write their own reusable JavaScript skills, and keep persistent memory across sessions.
 
 ---
 
-## From Blank Slate to Living Companion
+## How it works
 
-![Tabula Rasa Evolution](docs/images/tabula-rasa-journey.png)
+![Tabula Rasa lifecycle](docs/images/tabula-rasa-journey.png)
 
-**`01` Arrive Blank** · **`02` Probe the Unknown** · **`03` Write Own Skills** · **`04` Live & Talk Together**
+1. **`01` Spawn blank** — starts in `tabula_rasa` with basic survival reflexes and no hardcoded game logic.
+2. **`02` Inspect the world** — probes unfamiliar blocks, containers, entities, tags, capabilities, and recipes at runtime.
+3. **`03` Write and reload skills** — authors Rhino JS modules, validates syntax with `dry_run`, and hot-reloads them without restarting the body.
+4. **`04` Run at 20 Hz and communicate** — executes reusable skills inside the server tick and talks over chat or optional 3D proximity voice.
 
----
+![Dual-system architecture](docs/images/architecture-overview.png)
 
-## Standing on the Shoulders of Giants
-
-MineFriend isn't another prompt wrapper — it synthesizes five proven ideas from AI research and modern agent tooling into a single drop-in Minecraft mod:
-
-| Inspired By | What MineFriend Takes From It |
-| :--- | :--- |
-| **[PIANO / Project Sid](https://arxiv.org/abs/2411.00114)** | A compact cognitive bottleneck (`WM / STM / LTM` + spatial map) instead of bloated monolithic prompts. |
-| **[Voyager](https://voyager.minedojo.org/)** | An open-ended, self-authored library of executable skills learned directly from play. |
-| **Dual-Process Mind** | Fast 20 Hz embodied reflexes (`System 1`) cleanly decoupled from slow deliberative reasoning (`System 2`). |
-| **[Generative Agents](https://arxiv.org/abs/2304.03442)** | Memory consolidation, mood, relationship state, and genuine subjectivity instead of robotic servitude. |
-| **[Model Context Protocol](https://modelcontextprotocol.io/)** | Embedded directly inside Minecraft so subscription coding agents plug in with zero middleware. |
+- **`System 1` (inside Minecraft, 20 Hz):** Sandboxed Rhino JS runtime, task queue, survival reflexes, pragmatic world perception, persistent memory (`WM`, `STM`, `LTM`, spatial map), and optional Simple Voice Chat audio. Runs in Singleplayer, Open-to-LAN, and headless Dedicated Servers.
+- **Embedded MCP server:** Exposes 10 tools over Streamable HTTP (`127.0.0.1:25580/mcp`) and a pure-JDK `stdio` bridge bundled in the same JAR. Sends incremental state diffs per cursor instead of repeating full world dumps.
+- **`System 2` (your MCP host):** Runs as a single loop by default. On hosts that support parallel subagents, it can split into **Sensory** (fast voice/chat and social awareness), **Brain** (goals, memory, and orchestrating existing skills), and an **on-demand Coder** (called only when a new skill is needed or a script fails).
 
 ---
 
-## How It Compares
+## Features
+
+- **Tabula Rasa & mod-agnostic inspection:** No hardcoded vanilla scripts or mod-specific adapters. Works with modded blocks, containers, energy/fluid capabilities, trades, and `RecipeManager` entries through inspection and causal interaction probes.
+- **Self-authored hot-reloadable skills:** Companions write modular JS files (`skills/`, `projects/`, `queries/`, `motor/`, `cognition/`, `mechanics/`), check them with `dry_run=true`, reload selectively, and roll back automatically on crash.
+- **Pragmatic perception:** Direct close-range orientation (`<= 12m` blocks/fluids, `<= 8m` inspection) and pathfinding prevent getting stuck on trivial obstacles. Scans filter to exposed block faces (no buried-ore X-ray), and visual LOS governs events and friend action telemetry.
+- **Persistent memory & optional drives:** Structured working/short-term/long-term memory plus a shared spatial map (`world_map.json`). The optional `living-mind` addon adds 1 Hz drives (`curiosity`, `boredom`, `autonomy`, `social_affinity`) and natural habituation.
+- **Optional offline 3D voice:** Add Simple Voice Chat and the separate `minefriend-tts` addon to enable proximity voice input and local TTS output (Piper, Silero, or a loopback HTTP TTS server). Works text-only without it.
+- **Self-contained JAR:** Pure Java 21, no Baritone, no Python/Node.js runtime, no `fabric-api` dependency on Fabric, and no external paid API requirements. Hard controls (`!mf pause`, `!mf resume`, `!mf leave`) are enforced directly by the mod.
+
+---
+
+## Influences
+
+MineFriend draws on several existing projects and papers and combines them into a single native Minecraft mod:
+
+- **[PIANO / Project Sid](https://arxiv.org/abs/2411.00114)** — compact cognitive bottleneck (`WM`, `STM`, `LTM`, spatial map) coordinating concurrent perception, drives, memory, and movement.
+- **[Voyager](https://voyager.minedojo.org/)** — open-ended lifelong library of executable code skills written and reused by the agent.
+- **Dual-Process Theory (`System 1` + `System 2`)** — separating fast 20 Hz embodied reflexes from slow deliberative reasoning.
+- **[Generative Agents](https://arxiv.org/abs/2304.03442)** — persistent memory summarization, mood and relationship tracking, and autonomous initiative.
+- **[Model Context Protocol (MCP)](https://modelcontextprotocol.io/)** — embedding the server directly in the game so existing MCP clients connect without glue code.
+
+---
+
+## Comparison
 
 | | **MineFriend** | [Voyager](https://voyager.minedojo.org/) | [Mindcraft](https://github.com/mindcraft-bots/mindcraft) | Project Sid *(PIANO)* | [Baritone](https://github.com/cabaletta/baritone) |
 | :--- | :---: | :---: | :---: | :---: | :---: |
 | **Integration** | Native `1.21.1` mod (NeoForge & Fabric) | Mineflayer + Python | Mineflayer + Node.js | Closed research stack | Client pathfinder |
-| **Modpacks** | **Live probing & recipe discovery** | Vanilla-focused | Vanilla-focused | Vanilla-focused | Block pathing only |
-| **Dependencies** | **1 JAR (Java 21)** | Python + Node.js | Node.js | Custom infra | Client loader |
-| **API Cost** | **\$0 extra (subscription MCP)** | Paid API keys | Paid API keys / local | Research / cloud | Free (no AI) |
-| **20 Hz Body** | **Sandboxed JS + reflexes** | Slow external loop | Async JS actions | Concurrent modules | Native pathing |
-| **Self-Written Skills** | **Hot-reload + dry-run + rollback** | Yes | Optional / limited | Predefined modules | No |
-| **Local 3D Voice** | **Yes (SVC + Piper/Silero)** | No | External plugins | No | No |
-| **License** | **MIT** | MIT | MIT | Closed source | LGPL-3.0 |
+| **Modpacks** | Live probing & recipe discovery | Vanilla-focused | Vanilla-focused | Vanilla-focused | Block pathing only |
+| **Dependencies** | 1 JAR (Java 21) | Python + Node.js | Node.js | Custom infra | Client mod loader |
+| **LLM / TTS setup** | Subscription MCP + optional local TTS | External API keys | API keys or local LLM | Research / cloud | No AI |
+| **20 Hz body** | Sandboxed Rhino JS + reflexes | External loop | Async JS actions | Concurrent modules | Native pathing |
+| **Skill library** | Hot-reload + `dry_run` + rollback | Yes | Optional / limited | Predefined modules | No |
+| **Local 3D voice** | Optional (SVC + Piper/Silero) | No | External plugins | No | No |
+| **License** | MIT | MIT | MIT | Closed source | LGPL-3.0 |
 
 ---
 
-## How It Works
+## Performance
 
-![MineFriend Architecture](docs/images/architecture-overview.png)
-
-- **20 Hz Body (`System 1`):** Sandboxed JavaScript reflexes, task queues, pragmatic perception, and local 3D audio run right inside Minecraft — works in Singleplayer, LAN, and headless Dedicated Servers.
-- **Embedded MCP Server:** Exposes 10 tools over Streamable HTTP (plus a bundled pure-JDK `stdio` bridge), sending compact incremental state diffs instead of dumping raw world dumps every turn.
-- **Single-Loop or 3-Role Mind (`System 2`):**
-  - **Default:** Run one simple MCP loop — easiest setup, zero duplicate overhead.
-  - **Optional 3-Role Split:** **Sensory** (fast model for live voice & social vibe) + **Brain** (goals, memory & orchestrating existing skills) + **on-demand Coder** (summoned *only* to write or repair a skill — zero idle quota).
-
----
-
-## Quick Start in 2 Minutes
-
-**1. Drop the JAR into `mods/`** — grab it from [**Releases (`v3.6.1`)**](https://github.com/Aki-shin/mine-friend/releases/latest):
-- **NeoForge `1.21.1`:** `minefriend-neoforge-1.21.1-3.6.1.jar`
-- **Fabric `1.21.1`:** `minefriend-fabric-1.21.1-3.6.1.jar` *(no `fabric-api` needed)*
-- **Optional 3D Voice:** add [Simple Voice Chat](https://modrinth.com/plugin/simple-voice-chat) + `minefriend-tts-1.21.1-3.6.1.jar`
-
-**2. Connect your MCP client** once Minecraft or your server is running:
-
-```json
-{
-  "mcpServers": {
-    "mine-friend": {
-      "url": "http://127.0.0.1:25580/mcp"
-    }
-  }
-}
-```
-
-Or in **Claude Code**:
-```bash
-claude mcp add --transport http mine-friend http://127.0.0.1:25580/mcp
-```
-
-**3. Spawn your friend:**
-Call `manage_connection(action="join_world", companion_name="Nova", brain_profile="tabula_rasa", slim_arms=true)`.
-Want built-in curiosity & boredom drives right away? Run `manage_scripts(action="install_pack", pack="living-mind")`.
-
----
-
-## Built for Real Servers
-
-Every companion runs inside hard per-tick time budgets with round-robin fairness so servers stay locked at **20 TPS**.
+Each companion ticks inside hard time budgets with round-robin fairness so dedicated servers stay at **20 TPS**.
 
 ```mermaid
 xychart-beta
@@ -122,7 +93,7 @@ xychart-beta
     bar [1, 3, 28, 50]
 ```
 
-And because repetitive loops run as self-contained JS macros and wake the planner only when a batch finishes (`queue_completed`), your AI subscription stays lean during long sessions:
+Running repetitive loops as self-contained JS macros and waking the planner on `queue_completed` (rather than every intermediate step) reduces LLM calls over long sessions:
 
 ```mermaid
 xychart-beta
@@ -134,19 +105,49 @@ xychart-beta
 
 ---
 
-## Technical Reference
+## Quick start
+
+1. **Install the JAR** from [Releases (`v3.6.1`)](https://github.com/Aki-shin/mine-friend/releases/latest):
+   - NeoForge `1.21.1`: `minefriend-neoforge-1.21.1-3.6.1.jar`
+   - Fabric `1.21.1`: `minefriend-fabric-1.21.1-3.6.1.jar` (no `fabric-api` required)
+   - Optional 3D voice: [Simple Voice Chat](https://modrinth.com/plugin/simple-voice-chat) + `minefriend-tts-1.21.1-3.6.1.jar`
+
+2. **Connect an MCP client** while Minecraft or the server is running:
+
+   ```json
+   {
+     "mcpServers": {
+       "mine-friend": {
+         "url": "http://127.0.0.1:25580/mcp"
+       }
+     }
+   }
+   ```
+
+   Claude Code:
+   ```bash
+   claude mcp add --transport http mine-friend http://127.0.0.1:25580/mcp
+   ```
+
+3. **Spawn a companion:**
+   Call `manage_connection(action="join_world", companion_name="Nova", brain_profile="tabula_rasa", slim_arms=true)`.
+   Optional packs via `manage_scripts(action="install_pack", pack="...")`: `living-mind` (1 Hz curiosity/boredom/autonomy drives) or `vanilla-survival` (starter vanilla scripts).
+
+---
+
+## Technical reference
 
 <details>
-<summary><strong>All 10 MCP Tools</strong></summary>
+<summary><strong>All 10 MCP tools</strong></summary>
 
 Every tool supports optional `companion` and `auth_token` parameters for multi-companion servers:
 
 | Tool | Purpose |
 | :--- | :--- |
 | `wait_for_event` | Non-destructive blocking loop with per-cursor `diff_cursor`, `event_types` filter, incremental `state_diff`, `voice_utterance` (`wav_path` + `AudioContent`), `queue_completed`, target-routed `internal_signal`, `friend_built{bbox}`, and `server_message`. |
-| `get_world_snapshot` | Full status: presence, vitals, inventory, active JS branch, `nearby_companions`, `overhead_status`, `world_map_summary`, voice readiness, and 32 m look raycast. |
-| `query_world` | Strictly **read-only** on-demand spatial queries (`queries/*.js` or `inline_js`, `25–150 ms` hard budget) with zero body interruption. |
-| `design_skin` | Generate or hot-swap custom `64x64` skins live in-game (PNG IHDR validation & shape bounds). |
+| `get_world_snapshot` | Presence, vitals, inventory, active JS branch, `nearby_companions`, `overhead_status`, `world_map_summary`, voice readiness, and 32 m look raycast. |
+| `query_world` | Strictly read-only on-demand spatial queries (`queries/*.js` or `inline_js`, `25–150 ms` hard budget) with zero body interruption. |
+| `design_skin` | Generate or hot-swap custom `64x64` skins live in-game (PNG IHDR validation and shape bounds). |
 | `activate_behavior` | Switch behaviors/skills/projects, manage the 20 Hz task queue (`enqueue`/`replace_queue`/`clear_queue`), hot-update `params`, or pause/resume. |
 | `manage_scripts` | Read, write (with `dry_run=true` validation), delete, and selectively hot-reload JS modules, plus Skill Packs (`living-mind`, `vanilla-survival`, `reset_tabula_rasa`). |
 | `send_chat_and_gesture` | 3D proximity voice (`voice_text`), chat (`text`, `/`-commands disabled by default), peer companion messages, non-interrupting `gesture`s, and `voice_transcript`. |
@@ -157,19 +158,19 @@ Every tool supports optional `companion` and `auth_token` parameters for multi-c
 </details>
 
 <details>
-<summary><strong>Pragmatic Perception & Security Guardrails</strong></summary>
+<summary><strong>Perception, sandbox & safety details</strong></summary>
 
-- **Pragmatic Perception:** Close-range orientation (`<= 12m` `getBlockId`/`getFluidAt`, `<= 8m` `inspectBlock`), `NavComputeApi`, and direct `friend.pos`/`distance`/`bearing`/`is_alive` work without false `"occluded"` blind spots. Block scans apply exposed-face filtering (`hasExposedFaceLoaded` / neighbor-only `isBlockExposed`) to avoid buried-ore X-ray, while visual LOS protects event anti-spam and friend action telemetry (`friend.visible`).
-- **Rhino Sandbox Hardening:** `ClassShutter` allowlist, interpreted mode `-1` (predictable hot-reload without classloader leaks), and `MEMORY_GUARD_JS` bounds on `String.repeat`, `padStart`/`padEnd`, `Array.join`, `Array`/`new Array`, `Array.from`, and sparse `Array.fill`.
-- **Safe Hot-Reload:** `dry_run=true` syntax validation, live runtime preservation on compile errors, and 10-second automatic rollback.
-- **Transport & Identity Security:** Loopback-only default bind, Bearer token auth (auto-read by `McpStdioBridge` on loopback), canonical `Origin` & duplicate-`Host` rejection (`403`), session-bound companion isolation, hard `!mf pause/resume/leave` controls, `allow_slash_commands: false` default, and PNG IHDR validation (`64x64`/`64x32`).
-- **Crash-Safe Persistence & Voice:** `AtomicFileStore` (`.tmp` + `ATOMIC_MOVE` + `.bak`), bounded `autoRespawnAfterSec` circuit breaker, and `LocationalAudioChannel` 3D voice at the death spot.
-- **Automated Tests:** **64 unit tests** (`56` in `:common:test` + `8` in `:tts:test`).
+- **Pragmatic perception:** Close-range orientation (`<= 12m` `getBlockId`/`getFluidAt`, `<= 8m` `inspectBlock`), `NavComputeApi`, and direct `friend.pos`/`distance`/`bearing`/`is_alive` work without false `"occluded"` blind spots. Block scans apply exposed-face filtering (`hasExposedFaceLoaded` / neighbor-only `isBlockExposed`) to avoid buried-ore X-ray, while visual LOS protects event anti-spam and friend action telemetry (`friend.visible`).
+- **Rhino sandbox hardening:** `ClassShutter` allowlist, interpreted mode `-1` (predictable hot-reload without classloader leaks), and `MEMORY_GUARD_JS` bounds on `String.repeat`, `padStart`/`padEnd`, `Array.join`, `Array`/`new Array`, `Array.from`, and sparse `Array.fill`.
+- **Safe hot-reload:** `dry_run=true` syntax validation, live runtime preservation on compile errors, and 10-second automatic rollback.
+- **Transport & identity security:** Loopback-only default bind, Bearer token auth (auto-read by `McpStdioBridge` on loopback), canonical `Origin` & duplicate-`Host` rejection (`403`), session-bound companion isolation, hard `!mf pause/resume/leave` controls, `allow_slash_commands: false` default, and PNG IHDR validation (`64x64`/`64x32`).
+- **Persistence & voice:** `AtomicFileStore` (`.tmp` + `ATOMIC_MOVE` + `.bak`), bounded `autoRespawnAfterSec` circuit breaker, and `LocationalAudioChannel` 3D voice at the death spot.
+- **Automated tests:** 64 unit tests (`56` in `:common:test` + `8` in `:tts:test`).
 
 </details>
 
 <details>
-<summary><strong>Stdio Bridge, Local Piper TTS Config & Building from Source</strong></summary>
+<summary><strong>Stdio bridge, local Piper TTS & building from source</strong></summary>
 
 **Pure-JDK `stdio` bridge** (bundled inside the same JAR, auto-reads loopback Bearer token):
 
@@ -215,7 +216,7 @@ mine-friend/
 ├── neoforge/       # NeoForge 1.21.1 loader entrypoint & dedicated server hooks
 ├── tts/            # Optional universal offline 3D TTS addon + tests
 ├── libs/           # Bundled shaded Rhino runtime
-├── docs/images/    # README visual assets
+├── docs/images/    # README images
 └── .agents/skills/ # Companion personality & 3-role loop skill (SKILL.md)
 ```
 
@@ -225,6 +226,6 @@ mine-friend/
 
 <div align="center">
 
-Released under the [MIT License](LICENSE).
+MIT License — see [LICENSE](LICENSE).
 
 </div>
