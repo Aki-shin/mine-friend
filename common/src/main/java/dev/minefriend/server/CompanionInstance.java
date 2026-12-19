@@ -1110,7 +1110,7 @@ public final class CompanionInstance {
                 && !companion.isGestureActive()
                 && !companion.isUsingItem()
                 && !hardwareBridge.wasBusyLastTick()
-                && isPassiveBranch(jsBrain.getActiveBranchName())
+                && (jsBrain.isPassiveBranchActive() || isPassiveBranch(jsBrain.getActiveBranchName()))
                 && attentionSpeakerUuid != null
                 && nowMs < attentionUntilMs) {
             ServerPlayer speaker = server.getPlayerList().getPlayer(attentionSpeakerUuid);
@@ -1276,7 +1276,7 @@ public final class CompanionInstance {
 
         // 6. Active non-idle JS branch / goal (never masked by background thinking)
         String branch = jsBrain != null ? jsBrain.getActiveBranchName() : "idle";
-        if (branch != null && !isPassiveBranch(branch)) {
+        if (branch != null && !(jsBrain != null && jsBrain.isPassiveBranchActive()) && !isPassiveBranch(branch)) {
             String cleanBranch = stripModulePrefix(branch);
             String goalText = agentState != null ? agentState.getActiveGoalText() : "";
             boolean vanillaPackInstalled = DefaultBrainLibrary.hasInstalledPack(workspaceDir, SkillPackService.PACK_VANILLA_SURVIVAL);
@@ -1421,7 +1421,7 @@ public final class CompanionInstance {
     }
 
     private void tickActionStallWatchdog(CompanionServerPlayer bot, long nowMs) {
-        if (bot == null) {
+        if (bot == null || !config.isBrainEnabled()) {
             actionStallTracker.reset();
             return;
         }
@@ -1432,6 +1432,10 @@ public final class CompanionInstance {
         boolean sleeping = bot.isSleeping();
         if (!activeWork || sleeping) {
             actionStallTracker.reset();
+            return;
+        }
+        boolean hasWaiter = eventBus.hasActiveWaiter();
+        if (!hasWaiter && !actionStallTracker.hasBaseline()) {
             return;
         }
 
@@ -1447,10 +1451,9 @@ public final class CompanionInstance {
         float miningProgress = hardwareBridge != null ? hardwareBridge.getServerMiningProgress() : 0.0f;
         int miningPct = Math.round(miningProgress * 100.0f);
         boolean usingItem = bot.isUsingItem();
-        int usingTicks = usingItem ? bot.getUseItemRemainingTicks() : 0;
+        int usingTicks = usingItem ? Math.min(200, bot.getTicksUsingItem()) : 0;
         int xpTotal = bot.totalExperience;
         long invHash = computeInventoryFingerprint(bot, containerOpen);
-        boolean hasWaiter = eventBus.hasActiveWaiter();
 
         long stalledSec = actionStallTracker.sample(
                 nowMs, hasWaiter, true, false, containerOpen, progressKey, customStallSec,
@@ -1477,6 +1480,7 @@ public final class CompanionInstance {
         d.addProperty("container_open", containerOpen);
         if (containerOpen) {
             d.addProperty("open_container", bot.containerMenu.getClass().getSimpleName());
+            d.addProperty("hint", "If waiting on a slow container/machine, pass params.stallTimeoutSec (5-300).");
         }
         d.addProperty("in_water", bot.isInWater());
         d.addProperty("on_ground", bot.onGround());
@@ -1528,8 +1532,11 @@ public final class CompanionInstance {
                 h = 31L * h + carried.getComponentsPatch().hashCode();
             }
             var slots = bot.containerMenu.slots;
+            int scanned = 0;
             for (int i = 0; i < slots.size(); i++) {
-                var s = slots.get(i).getItem();
+                var slot = slots.get(i);
+                if (slot.container == inv) continue;
+                var s = slot.getItem();
                 if (!s.isEmpty()) {
                     h = 31L * h + (1000 + i);
                     h = 31L * h + BuiltInRegistries.ITEM.getId(s.getItem());
@@ -1537,6 +1544,7 @@ public final class CompanionInstance {
                     h = 31L * h + s.getDamageValue();
                     h = 31L * h + s.getComponentsPatch().hashCode();
                 }
+                if (++scanned >= 128) break;
             }
         }
         return h;

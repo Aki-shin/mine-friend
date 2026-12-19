@@ -138,6 +138,7 @@ public final class JsBrainEngine {
     private volatile String activeBehaviorName;
     private volatile String inlineScriptOverride = null;
     private volatile String activeParamsJson = "{}";
+    private volatile int activeParamsStallTimeoutSec = 0;
     private final AtomicLong activeParamsVersion = new AtomicLong(1L);
 
     private volatile String activeBranchName = "idle";
@@ -238,7 +239,13 @@ public final class JsBrainEngine {
     }
 
     public int getTaskQueueHeadStallTimeoutSec() {
-        return taskQueue.getTrackedHeadStallTimeoutSec();
+        return taskQueue.size() > 0 ? taskQueue.getTrackedHeadStallTimeoutSec() : activeParamsStallTimeoutSec;
+    }
+
+    private void updateActiveParamsJson(String nextJson) {
+        String clean = (nextJson != null && !nextJson.isBlank()) ? nextJson : "{}";
+        this.activeParamsJson = clean;
+        this.activeParamsStallTimeoutSec = JsTaskQueue.parseStallTimeoutSec(clean);
     }
 
     public void tick(BotHardwareBridge bridge) {
@@ -470,7 +477,7 @@ public final class JsBrainEngine {
                     errData.addProperty("quarantined_fallback", curParams.get("fallback").getAsString());
                     curParams.remove("fallback");
                     curParams.remove("fallbackParams");
-                    this.activeParamsJson = curParams.size() > 0 ? COMPACT_GSON.toJson(curParams) : "{}";
+                    updateActiveParamsJson(curParams.size() > 0 ? COMPACT_GSON.toJson(curParams) : "{}");
                     config.setActiveParamsJson(this.activeParamsJson, true);
                     this.activeParamsVersion.incrementAndGet();
                 }
@@ -599,10 +606,10 @@ public final class JsBrainEngine {
                 clearTaskQueueWithNotice("switch_behavior:" + this.activeBehaviorName);
             }
             if (isInlineCode) {
-                this.activeParamsJson = (params != null && params.size() > 0) ? COMPACT_GSON.toJson(params) : "{}";
+                updateActiveParamsJson((params != null && params.size() > 0) ? COMPACT_GSON.toJson(params) : "{}");
             } else {
                 JsonObject merged = buildMergedParams(params);
-                this.activeParamsJson = merged.size() > 0 ? COMPACT_GSON.toJson(merged) : "{}";
+                updateActiveParamsJson(merged.size() > 0 ? COMPACT_GSON.toJson(merged) : "{}");
                 config.setActiveParamsJson(this.activeParamsJson, true);
             }
             this.activeParamsVersion.incrementAndGet();
@@ -617,7 +624,7 @@ public final class JsBrainEngine {
      */
     public JsonObject setActiveParams(JsonObject params) {
         JsonObject merged = buildMergedParams(params);
-        this.activeParamsJson = merged.size() > 0 ? COMPACT_GSON.toJson(merged) : "{}";
+        updateActiveParamsJson(merged.size() > 0 ? COMPACT_GSON.toJson(merged) : "{}");
         config.setActiveParamsJson(this.activeParamsJson, true);
         this.activeParamsVersion.incrementAndGet();
         this.activeBehaviorStartedAtMs = System.currentTimeMillis();
@@ -640,13 +647,13 @@ public final class JsBrainEngine {
         obj.remove("module");
         obj.remove("moduleParams");
         String nextJson = obj.size() > 0 ? COMPACT_GSON.toJson(obj) : "{}";
-        this.activeParamsJson = nextJson;
+        updateActiveParamsJson(nextJson);
         config.setActiveParamsJson(nextJson, asyncSave);
         this.activeParamsVersion.incrementAndGet();
     }
 
     public void clearAllParamsOnReset() {
-        this.activeParamsJson = "{}";
+        updateActiveParamsJson("{}");
         this.reflexConsecutiveTimeouts.clear();
         config.setActiveParamsJson("{}", false);
         this.activeParamsVersion.incrementAndGet();
@@ -657,7 +664,7 @@ public final class JsBrainEngine {
         List<String> pruned = pruneMissingReflexesFromObject(obj);
         if (pruned.isEmpty()) return false;
         String nextJson = obj.size() > 0 ? COMPACT_GSON.toJson(obj) : "{}";
-        this.activeParamsJson = nextJson;
+        updateActiveParamsJson(nextJson);
         this.activeParamsVersion.incrementAndGet();
         config.setActiveParamsJson(nextJson, true);
         if (emitNotice) {
@@ -680,7 +687,7 @@ public final class JsBrainEngine {
         obj.remove("moduleParams");
         List<String> pruned = pruneMissingReflexesFromObject(obj);
         String nextJson = obj.size() > 0 ? COMPACT_GSON.toJson(obj) : "{}";
-        this.activeParamsJson = nextJson;
+        updateActiveParamsJson(nextJson);
         this.activeParamsVersion.incrementAndGet();
         if (!nextJson.equals(persisted)) {
             config.setActiveParamsJson(nextJson, true);
@@ -795,7 +802,7 @@ public final class JsBrainEngine {
         }
         if (!removed) return false;
         String nextJson = obj.size() > 0 ? COMPACT_GSON.toJson(obj) : "{}";
-        this.activeParamsJson = nextJson;
+        updateActiveParamsJson(nextJson);
         this.activeParamsVersion.incrementAndGet();
         config.setActiveParamsJson(nextJson, true);
         return true;

@@ -977,6 +977,10 @@ public final class BotHardwareBridge {
             JsBrainEngine jb = tickState.jsBrain();
             return jb != null ? jb.getActiveBranchName() : "idle";
         }
+        public boolean isPassiveBranch() {
+            JsBrainEngine jb = tickState.jsBrain();
+            return jb != null && jb.isPassiveBranchActive();
+        }
         public double getLastActivityAgeSec() {
             EventBusQueue eb = tickState.eventBus();
             return eb != null ? (eb.getLastActivityAgeMs() / 1000.0) : 0.0;

@@ -118,14 +118,14 @@ final class McpToolSchemaRegistry {
         behProps.add("action", enumProp("string", "Behavior & Zero-Stall Queue control action.",
                 List.of("status", "switch_module", "set_params", "enqueue", "replace_queue", "clear_queue", "run_inline", "pause", "resume")));
         behProps.add("module", prop("string", "JS module path for switch_module or enqueue (e.g. 'behaviors/kernel', 'skills/<skill>', 'projects/<plan>', 'behaviors/universal_agent')."));
-        behProps.add("params", freeObjectProp("Optional runtime parameters passed to the behavior/task `tick(ctx, params)` and stored in `WM.intention.params`. Use action='set_params' to swap goals instantly without recompiling JS."));
+        behProps.add("params", freeObjectProp("Optional runtime parameters passed to the behavior/task `tick(ctx, params)` and stored in `WM.intention.params` (supports optional `stallTimeoutSec` 5-300 to override the 20s/35s `action_stalled` watchdog for slow/container work). Use action='set_params' to swap goals instantly without recompiling JS."));
         behProps.add("priority", enumProp("string", "Priority label for action='enqueue' ('normal' or 'high').",
                 List.of("normal", "high")));
         behProps.add("interruptible", prop("boolean", "For action='enqueue': whether reactive interrupts may preempt this task (default true)."));
         behProps.add("front", prop("boolean", "For action='enqueue': insert at head of the queue ahead of remaining tasks (default false)."));
         JsonObject taskItemProps = new JsonObject();
         taskItemProps.add("module", prop("string", "JS module path to execute."));
-        taskItemProps.add("params", freeObjectProp("Optional parameters passed to task `tick(ctx, params)`."));
+        taskItemProps.add("params", freeObjectProp("Optional parameters passed to task `tick(ctx, params)` (supports optional `stallTimeoutSec` 5-300 to override the 20s/35s `action_stalled` watchdog)."));
         taskItemProps.add("label", prop("string", "Optional task label stored in WM.intention."));
         taskItemProps.add("priority", prop("string", "Optional priority label ('normal' or 'high')."));
         taskItemProps.add("interruptible", prop("boolean", "Whether reactive interrupts may preempt this task."));

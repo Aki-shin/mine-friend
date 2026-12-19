@@ -588,5 +588,16 @@ class PersistenceAndSecurityTest {
         hugeMeta.addProperty("blob", "z".repeat(4100));
         badMeta.add("meta", hugeMeta);
         assertThrows(IllegalArgumentException.class, () -> McpMemoryAndConnectionTools.validateAndBuildSignalData(badMeta));
+
+        JsonObject nonObjectMeta = new JsonObject();
+        nonObjectMeta.addProperty("target", "brain");
+        nonObjectMeta.addProperty("text", "hi");
+        nonObjectMeta.addProperty("meta", "not-an-object");
+        assertThrows(IllegalArgumentException.class, () -> McpMemoryAndConnectionTools.validateAndBuildSignalData(nonObjectMeta));
+
+        JsonObject nonPrimText = new JsonObject();
+        nonPrimText.addProperty("target", "brain");
+        nonPrimText.add("text", new JsonObject());
+        assertThrows(IllegalArgumentException.class, () -> McpMemoryAndConnectionTools.validateAndBuildSignalData(nonPrimText));
     }
 }

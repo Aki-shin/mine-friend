@@ -38,7 +38,7 @@ module.exports = {
     var placeChanged = (lastSeenPlace !== "" && lastSeenPlace !== seenKey);
 
     var queueEmpty = !ctx.queue || typeof ctx.queue.size !== "function" || ctx.queue.size() === 0;
-    var isIdle = isPassiveBranch(ctx.self.activeBranch) && queueEmpty;
+    var isIdle = (!!ctx.self.passiveBranch || isPassiveBranch(ctx.self.activeBranch)) && queueEmpty;
     var idleAge = Number(ctx.self.lastActivityAgeSec || 0);
 
     var f = ctx.friend || {};

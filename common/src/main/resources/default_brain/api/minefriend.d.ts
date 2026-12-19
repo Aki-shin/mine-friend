@@ -298,6 +298,7 @@ export interface SupportHitView {
 export interface QueuedTaskView {
   readonly id: string;
   readonly module: string;
+  /** Optional parameters passed to `tick(ctx, params)`; supports `stallTimeoutSec` (5-300) to override the 20s/35s `action_stalled` watchdog for slow or DataSlot-only container tasks. */
   readonly params: any;
   readonly label: string;
   readonly priority: string;
@@ -510,7 +511,7 @@ export interface BotContext {
     readonly usingItem: boolean;
     readonly itemUseTicks: number;
     readonly attackCharge: number;
-    /** Incremental server-side block breaking progress in `[0..1]` (`0` when not actively mining). */
+    /** Incremental server-side block breaking progress in `[0..1]` (`0` when not actively mining or in standalone client mode). */
     readonly miningProgress: number;
     readonly selectedSlot: number;
     readonly mainHandId: string;
@@ -521,6 +522,8 @@ export interface BotContext {
     readonly externalContainerOpen: boolean;
     readonly activeBehavior: string;
     readonly activeBranch: string;
+    /** True when the active branch is explicitly passive (e.g. `kernel/idle` or `behaviors/kernel` `params.fallback`). */
+    readonly passiveBranch: boolean;
     readonly lastActivityAgeSec: number;
   };
   readonly friend: {

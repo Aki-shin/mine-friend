@@ -83,7 +83,9 @@ class ActionStallTrackerTest {
 
         // Long no-waiter gap (>= 60s) resets baseline
         assertEquals(0L, tracker.sample(50_000L, false, true, false, false, "task:b", 0, 0.0, 64.0, 0.0, 0, 0, 1L, 0, 0, 0));
+        assertTrue(tracker.hasBaseline());
         assertEquals(0L, tracker.sample(111_000L, false, true, false, false, "task:b", 0, 0.0, 64.0, 0.0, 0, 0, 1L, 0, 0, 0));
+        assertTrue(!tracker.hasBaseline());
         assertEquals(0L, tracker.sample(112_000L, true, true, false, false, "task:b", 0, 0.0, 64.0, 0.0, 0, 0, 1L, 0, 0, 0));
     }
 

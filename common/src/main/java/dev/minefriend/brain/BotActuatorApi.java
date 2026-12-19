@@ -255,7 +255,7 @@ public final class BotActuatorApi {
         VoxelShape colShape = st.getCollisionShape(level, bp);
         boolean hasCollider = !colShape.isEmpty();
         VoxelShape refShape = hasCollider ? colShape : st.getShape(level, bp);
-        AABB localBb = refShape.isEmpty() ? new AABB(0.25, 0.25, 0.25, 0.75, 0.75, 0.75) : refShape.bounds();
+        AABB localBb = refShape.isEmpty() ? new AABB(0.25, 0.25, 0.25, 0.75, 0.75, 0.75) : clampUnitBox(refShape.bounds());
         AABB worldBb = localBb.move(bp);
         Vec3 center = worldBb.getCenter();
         Vec3 toEye = eye.subtract(center);
@@ -289,7 +289,31 @@ public final class BotActuatorApi {
                 }
             }
         }
+        if (hasCollider) {
+            List<AABB> boxes = colShape.toAabbs();
+            if (boxes.size() > 1) {
+                int limit = Math.min(12, boxes.size());
+                for (int i = 0; i < limit; i++) {
+                    Vec3 subCenter = clampUnitBox(boxes.get(i)).move(bp).getCenter();
+                    BlockHitResult hit = level.clip(new ClipContext(
+                            eye, subCenter, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, player));
+                    if (hit.getType() == HitResult.Type.BLOCK && hit.getBlockPos().equals(bp)) {
+                        return requestedDir;
+                    }
+                }
+            }
+        }
         return null;
+    }
+
+    private static AABB clampUnitBox(AABB b) {
+        double minX = Math.max(0.0, Math.min(1.0, b.minX));
+        double minY = Math.max(0.0, Math.min(1.0, b.minY));
+        double minZ = Math.max(0.0, Math.min(1.0, b.minZ));
+        double maxX = Math.max(minX, Math.min(1.0, b.maxX));
+        double maxY = Math.max(minY, Math.min(1.0, b.maxY));
+        double maxZ = Math.max(minZ, Math.min(1.0, b.maxZ));
+        return new AABB(minX, minY, minZ, maxX, maxY, maxZ);
     }
 
     private static Vec3 insetFacePoint(AABB bb, Direction dir) {

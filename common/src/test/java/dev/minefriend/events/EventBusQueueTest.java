@@ -373,6 +373,8 @@ class EventBusQueueTest {
         bus.publish("task_failed", "tf", new JsonObject());
         bus.publish("auto_respawn_halted", "arh", new JsonObject());
         bus.publish("script_error", "se", new JsonObject());
+        bus.publish("brain_paused", "bp", new JsonObject());
+        bus.publish("brain_resumed", "br", new JsonObject());
         for (int i = 0; i < 300; i++) {
             bus.publish("telemetry_noise", "n" + i, new JsonObject());
         }
@@ -381,6 +383,8 @@ class EventBusQueueTest {
         assertTrue(types.contains("task_failed"));
         assertTrue(types.contains("auto_respawn_halted"));
         assertTrue(types.contains("script_error"));
+        assertTrue(types.contains("brain_paused"));
+        assertTrue(types.contains("brain_resumed"));
 
         // After 10+ minutes critical events expire instead of pinning the 256-slot buffer forever
         bus.purgeStaleForTest(System.currentTimeMillis() + 601_000L);

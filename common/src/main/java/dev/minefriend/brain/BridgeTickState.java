@@ -66,7 +66,7 @@ final class BridgeTickState {
     boolean controlsOwnedByBrain = false;
     boolean holdingUse = false;
     BlockPos miningBlockPos = null;
-    float serverMiningProgress = 0.0f;
+    volatile float serverMiningProgress = 0.0f;
 
     BlockPos lastInteractedBlockPos = null;
     String lastInteractedBlockKind = "";

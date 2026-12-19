@@ -32,6 +32,10 @@ final class ActionStallTracker {
     private int baseUsingTicks = 0;
     private int baseXpTotal = 0;
 
+    synchronized boolean hasBaseline() {
+        return initialized;
+    }
+
     synchronized void reset() {
         initialized = false;
         lastProgressMs = 0L;

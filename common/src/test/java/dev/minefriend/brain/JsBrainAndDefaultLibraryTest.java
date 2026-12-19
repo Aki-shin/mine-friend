@@ -953,10 +953,12 @@ class JsBrainAndDefaultLibraryTest {
             JsonObject fbParams = new JsonObject();
             fbParams.addProperty("fallback", "skills/custom_fallback");
             fbParams.addProperty("disableBodyReflexes", true);
+            fbParams.addProperty("stallTimeoutSec", 55);
             engine.activateBehavior("behaviors/kernel", false, fbParams);
             engine.tick(bridge);
             assertEquals("skills/custom_fallback", engine.getActiveBranchName());
             assertTrue(engine.isPassiveBranchActive(), "kernel params.fallback must be marked passive");
+            assertEquals(55, engine.getTaskQueueHeadStallTimeoutSec(), "Empty queue must fall back to activeParams stallTimeoutSec");
 
             // 2. Reflex timeout strike 1 must NOT abort the active queued task
             JsonObject task = new JsonObject();

@@ -45,18 +45,29 @@ final class McpMemoryAndConnectionTools {
         this.guard = guard;
     }
 
+    private static String requireOptionalString(JsonObject args, String key, String def) {
+        if (!args.has(key) || args.get(key).isJsonNull()) {
+            return def;
+        }
+        JsonElement el = args.get(key);
+        if (!el.isJsonPrimitive() || !el.getAsJsonPrimitive().isString()) {
+            throw new IllegalArgumentException(key + " must be a string for action='emit_signal'.");
+        }
+        return el.getAsString();
+    }
+
     static JsonObject validateAndBuildSignalData(JsonObject args) {
-        String target = McpAuthAndSessionGuard.strArg(args, "target", "all").trim().toLowerCase(Locale.ROOT);
+        String target = requireOptionalString(args, "target", "all").trim().toLowerCase(Locale.ROOT);
         if (target.isEmpty()) target = "all";
         if (!VALID_SIGNAL_TARGETS.contains(target)) {
             throw new IllegalArgumentException("Invalid target for action='emit_signal'. Allowed: brain, sensory, coder, all.");
         }
-        String kind = McpAuthAndSessionGuard.strArg(args, "kind", "notice").trim();
+        String kind = requireOptionalString(args, "kind", "notice").trim();
         if (kind.isEmpty()) kind = "notice";
         if (kind.length() > MAX_SIGNAL_KIND_LEN) {
             throw new IllegalArgumentException("kind exceeds max length (" + MAX_SIGNAL_KIND_LEN + " chars) for action='emit_signal'.");
         }
-        String text = McpAuthAndSessionGuard.strArg(args, "text", "").trim();
+        String text = requireOptionalString(args, "text", "").trim();
         if (text.isBlank()) {
             throw new IllegalArgumentException("text is required for action='emit_signal'.");
         }
@@ -67,20 +78,23 @@ final class McpMemoryAndConnectionTools {
         sigData.addProperty("target", target);
         sigData.addProperty("kind", kind);
         sigData.addProperty("text", text);
-        String excludeCursor = McpAuthAndSessionGuard.strArg(args, "exclude_cursor", "").trim();
+        String excludeCursor = requireOptionalString(args, "exclude_cursor", "").trim();
         if (!excludeCursor.isEmpty()) {
             if (excludeCursor.length() > MAX_EXCLUDE_CURSOR_LEN) {
                 throw new IllegalArgumentException("exclude_cursor exceeds max length (" + MAX_EXCLUDE_CURSOR_LEN + " chars).");
             }
             sigData.addProperty("exclude_cursor", excludeCursor);
         }
-        if (args.has("meta") && args.get("meta").isJsonObject()) {
-            JsonObject metaCopy = args.getAsJsonObject("meta").deepCopy();
-            int metaBytes = McpAuthAndSessionGuard.GSON.toJson(metaCopy).getBytes(StandardCharsets.UTF_8).length;
+        if (args.has("meta") && !args.get("meta").isJsonNull()) {
+            JsonElement metaEl = args.get("meta");
+            if (!metaEl.isJsonObject()) {
+                throw new IllegalArgumentException("meta must be a JSON object for action='emit_signal'.");
+            }
+            int metaBytes = McpAuthAndSessionGuard.GSON.toJson(metaEl).getBytes(StandardCharsets.UTF_8).length;
             if (metaBytes > MAX_SIGNAL_META_BYTES) {
                 throw new IllegalArgumentException("meta exceeds max size (" + MAX_SIGNAL_META_BYTES + " bytes) for action='emit_signal'.");
             }
-            sigData.add("meta", metaCopy);
+            sigData.add("meta", metaEl.getAsJsonObject().deepCopy());
         }
         return sigData;
     }

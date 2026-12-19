@@ -31,6 +31,7 @@ final class JsTaskQueue {
     private final AtomicLong taskSeq = new AtomicLong(0L);
     private volatile String trackedHeadTaskId = "";
     private volatile long trackedHeadStartedAtMs = 0L;
+    private volatile int trackedHeadStallTimeoutSec = 0;
 
     private final MineFriendConfig config;
     private final EventBusQueue eventBus;
@@ -184,10 +185,40 @@ final class JsTaskQueue {
         if (head == null) {
             trackedHeadTaskId = "";
             trackedHeadStartedAtMs = 0L;
+            trackedHeadStallTimeoutSec = 0;
         } else if (!head.id().equals(trackedHeadTaskId)) {
             trackedHeadTaskId = head.id();
             trackedHeadStartedAtMs = System.currentTimeMillis();
+            trackedHeadStallTimeoutSec = parseStallTimeoutSec(head.paramsJson());
         }
+    }
+
+    static int parseStallTimeoutSec(String paramsJson) {
+        if (paramsJson == null || paramsJson.isBlank()) {
+            return 0;
+        }
+        try {
+            JsonElement parsed = JsonParser.parseString(paramsJson);
+            if (!parsed.isJsonObject()) return 0;
+            JsonObject pObj = parsed.getAsJsonObject();
+            int direct = extractStallTimeoutSec(pObj);
+            if (direct > 0) return direct;
+            if (pObj.has("moduleParams") && pObj.get("moduleParams").isJsonObject()) {
+                return extractStallTimeoutSec(pObj.getAsJsonObject("moduleParams"));
+            }
+        } catch (Exception ignored) {
+        }
+        return 0;
+    }
+
+    private static int extractStallTimeoutSec(JsonObject pObj) {
+        if (pObj != null && pObj.has("stallTimeoutSec") && pObj.get("stallTimeoutSec").isJsonPrimitive()) {
+            double val = pObj.get("stallTimeoutSec").getAsDouble();
+            if (Double.isFinite(val) && val > 0.0) {
+                return (int) Math.max(5L, Math.min(300L, Math.round(val)));
+            }
+        }
+        return 0;
     }
 
     String getTrackedHeadTaskId() {
@@ -195,26 +226,7 @@ final class JsTaskQueue {
     }
 
     int getTrackedHeadStallTimeoutSec() {
-        JsBrainEngine.QueuedTask head;
-        synchronized (queue) {
-            head = queue.peekFirst();
-        }
-        if (head == null || head.paramsJson() == null || head.paramsJson().isBlank()) {
-            return 0;
-        }
-        try {
-            JsonElement parsed = JsonParser.parseString(head.paramsJson());
-            if (!parsed.isJsonObject()) return 0;
-            JsonObject pObj = parsed.getAsJsonObject();
-            if (pObj.has("stallTimeoutSec") && pObj.get("stallTimeoutSec").isJsonPrimitive()) {
-                double val = pObj.get("stallTimeoutSec").getAsDouble();
-                if (Double.isFinite(val) && val > 0.0) {
-                    return (int) Math.max(5L, Math.min(300L, Math.round(val)));
-                }
-            }
-        } catch (Exception ignored) {
-        }
-        return 0;
+        return trackedHeadStallTimeoutSec;
     }
 
     double getTrackedHeadAgeSecOrZero() {
