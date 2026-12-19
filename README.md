@@ -95,7 +95,7 @@ MineFriend turns the AI agent you already use into a friend who plays Minecraft 
 
 - **`System 1` (inside Minecraft, 20 Hz):** Sandboxed Rhino JS runtime, task queue, survival reflexes, pragmatic world perception, persistent memory (`WM`, `STM`, `LTM`, spatial map), and optional Simple Voice Chat audio. Runs in Singleplayer, Open-to-LAN, and headless Dedicated Servers.
 - **Embedded MCP server:** Exposes 10 tools over Streamable HTTP (`127.0.0.1:25580/mcp`) and a pure-JDK `stdio` bridge bundled in the same JAR. Sends incremental state diffs per cursor instead of repeating full world dumps.
-- **`System 2` (your MCP host):** Runs as a single loop by default. On hosts that support parallel subagents, it can split into **Sensory** (fast voice/chat and social awareness), **Brain** (goals, memory, and orchestrating existing skills), and an **on-demand Coder** (called only when a new skill is needed or a script fails).
+- **`System 2` (your MCP host):** Runs as a single loop by default. On hosts that support parallel subagents, the recommended split is **Sensory** (fast model for live voice/chat and social awareness) + **Brain** (strong coding model handling goals, memory, orchestration, and direct in-context JS skill edits); an isolated `target="coder"` signal is also supported optionally for standalone coding tasks.
 
 All companions share a bounded server tick budget with round-robin fairness so dedicated servers stay responsive at **20 TPS**:
 
