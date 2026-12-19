@@ -29,7 +29,7 @@ MineFriend turns the AI agent you already use into a friend who plays Minecraft 
 
 ## In practice: excerpt from a live session
 
-*Translated from a real Russian 3D voice session — this behavior emerged from the companion itself, not from a hardcoded script:*
+*From a real 3D voice session — this behavior emerged from the companion itself, not from a hardcoded script:*
 
 > **Player (3D voice):** *"Your new chests aren't paired into double chests, and the six furnaces are all facing random directions."*
 >
