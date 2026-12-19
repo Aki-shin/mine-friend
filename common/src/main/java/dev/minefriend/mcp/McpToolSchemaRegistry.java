@@ -267,7 +267,7 @@ final class McpToolSchemaRegistry {
         memProps.add("when", prop("string", "Optional trigger or defer delay emitting `self_goal_ready` wakeup (e.g. '+10m', '+30s', 'day', 'night', 'after_skill:motor/navigator')."));
         memProps.add("blocked_by", prop("string", "Optional blocker note or skill id for upsert_self_goal when status='blocked'."));
         memProps.add("target", enumProp("string", "Target loop for action='emit_signal'.",
-                List.of("brain", "sensory", "all")));
+                List.of("brain", "sensory", "coder", "all")));
         JsonObject goalItemProps = new JsonObject();
         goalItemProps.add("id", prop("string", "Goal identifier."));
         goalItemProps.add("title", prop("string", "Short goal description."));

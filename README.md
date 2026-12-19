@@ -86,17 +86,18 @@ Strict "blindfolded simulation" wastes LLM quota getting stuck on minor terrain 
 
 | Layer | Key Components | Responsibility |
 | :--- | :--- | :--- |
-| **`System 2` — MCP Host** | Antigravity, Claude Code, Codex, or any MCP client | Personality, conversation, long-horizon goals, and authoring/refining JS modules. |
-| **Transport & Event Core** | `EmbeddedMcpServer` (Streamable HTTP `:25580/mcp`), `McpStdioBridge` (pure-JDK virtual threads), `EventBusQueue`, `StateDiffTracker` | Auth & origin guards, 10 strict-schema MCP tools, 256-slot event ring buffer with priority eviction, non-destructive per-cursor `state_diff`, and target-routed `internal_signal`. |
+| **`System 2` — MCP Host** | Antigravity, Claude Code, Codex, or any MCP client | Single loop by default, or an optional 3-role split: **Sensory** (voice/chat), **Brain** (goals/memory/orchestration), and on-demand **Coder** (JS skill engineering). |
+| **Transport & Event Core** | `EmbeddedMcpServer` (Streamable HTTP `:25580/mcp`), `McpStdioBridge` (pure-JDK virtual threads), `EventBusQueue`, `StateDiffTracker` | Auth & origin guards, 10 strict-schema MCP tools, 256-slot event ring buffer with priority eviction, non-destructive per-cursor `state_diff`, and target-routed `internal_signal` (`sensory` \| `brain` \| `coder` \| `all`). |
 | **`System 1` — 20 Hz Body** | `JsBrainEngine` (Rhino ES6), `JsTaskQueue`, `BotVisionScanner`, `NavComputeApi`, `ModdedInspectorService`, `AgentStateService`, `WorldMapService`, SVC Plugin + optional `minefriend-tts` | `<1 ms/tick` execution, autonomous reflexes (`body_reflexes.js`), 1 Hz drives (`living-mind`), spatial queries (`query_world`), crash-safe persistence (`AtomicFileStore`), and 3D proximity audio. |
 
-### Single-Loop vs. Optional Dual-Loop (`Sensory` + `Brain`)
+### Single-Loop vs. Optional 3-Role Split (`Sensory` + `Brain` + on-demand `Coder`)
 
 * **Single Loop (default):** One MCP loop using the default cursor handles voice, chat, events, memory, and JS engineering sequentially — simplest setup and zero duplicate overhead.
-* **Dual Loop (optional for hosts with parallel subagents):**
+* **Optional 3-Role Split (for hosts with parallel subagents):**
   * **`Sensory` (`diff_cursor="sensory"`):** Lightweight, fast model handling voice/chat, `behavior_notice`, `internal_signal`, and social awareness with rapid 3D voice replies.
-  * **`Brain` (`diff_cursor="brain"`):** Coding-focused model handling `internal_signal`, `queue_completed` (only when a task batch finishes, avoiding noisy intermediate wakeups), `task_failed`, `task_stalled`, and authoring/validating JS modules.
-  * **Strict Signal Routing:** `EventBusQueue` filters `internal_signal` by `data.target` (`sensory` | `brain` | `all`), preventing either loop from waking itself with its own outgoing messages.
+  * **`Brain` (`diff_cursor="brain"`):** Planner & memory coordinator handling `internal_signal`, `queue_completed` (only when a task batch finishes, avoiding noisy intermediate wakeups), `task_failed`, `task_stalled`, and existing skill orchestration without filling its context with raw JS code.
+  * **`Coder` (on-demand, `diff_cursor="coder"` or invoked subagent):** Strong coding model summoned **only** when a new JS skill is needed or an existing script fails (`missing_skill`, `script_error`, `task_failed`). It validates via `dry_run=true`, hot-reloads the module, notifies `brain`, and sleeps again — keeping planner context clean while consuming zero idle quota.
+  * **Strict Signal Routing:** `EventBusQueue` filters `internal_signal` by `data.target` (`sensory` | `brain` | `coder` | `all`), preventing any role from waking itself with its own outgoing messages.
 
 ### *Tabula Rasa* Evolution
 

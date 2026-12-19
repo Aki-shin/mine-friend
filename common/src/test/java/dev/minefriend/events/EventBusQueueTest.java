@@ -338,6 +338,11 @@ class EventBusQueueTest {
         toBrain.addProperty("kind", "task_request");
         bus.publish("internal_signal", "[brain/task_request] hi brain", toBrain);
 
+        JsonObject toCoder = new JsonObject();
+        toCoder.addProperty("target", "coder");
+        toCoder.addProperty("kind", "code_request");
+        bus.publish("internal_signal", "[coder/code_request] hi coder", toCoder);
+
         JsonObject toAll = new JsonObject();
         toAll.addProperty("target", "all");
         toAll.addProperty("kind", "notice");
@@ -353,7 +358,12 @@ class EventBusQueueTest {
         assertEquals("[brain/task_request] hi brain", brain.get(0).getSummary());
         assertEquals("[all/notice] hi all", brain.get(1).getSummary());
 
+        List<GameEvent> coder = bus.waitForEventsBatch("coder", 50, Set.of("internal_signal"));
+        assertEquals(2, coder.size());
+        assertEquals("[coder/code_request] hi coder", coder.get(0).getSummary());
+        assertEquals("[all/notice] hi all", coder.get(1).getSummary());
+
         List<GameEvent> singleLoop = bus.waitForEventsBatch("default", 50, Set.of("internal_signal"));
-        assertEquals(3, singleLoop.size());
+        assertEquals(4, singleLoop.size());
     }
 }
