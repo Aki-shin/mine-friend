@@ -1,0 +1,51 @@
+plugins {
+    id 'multiloader-loader'
+    id 'net.neoforged.moddev'
+}
+
+dependencies {
+    implementation files(rootProject.file('libs/rhino-shaded.jar'))
+    compileOnly 'de.maxhenkel.voicechat:voicechat-api:2.5.36'
+}
+
+neoForge {
+    version = neoforge_version
+    def at = project(':common').file('src/main/resources/META-INF/accesstransformer.cfg')
+    if (at.exists()) {
+        accessTransformers.from(at.absolutePath)
+    }
+    parchment {
+        minecraftVersion = parchment_minecraft
+        mappingsVersion = parchment_version
+    }
+    mods {
+        "${mod_id}" {
+            sourceSet sourceSets.main
+        }
+    }
+    runs {
+        server {
+            server()
+            gameDirectory = file("${System.getProperty('user.home')}/AppData/Local/mine-friend-build/test-server")
+            programArgument '--nogui'
+            project.dependencies.add(additionalRuntimeClasspathConfiguration.name, rootProject.files('libs/rhino-shaded.jar'))
+        }
+    }
+}
+
+tasks.named('jar', Jar) {
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    from(zipTree(rootProject.file('libs/rhino-shaded.jar'))) {
+        exclude 'META-INF/**'
+    }
+}
+
+tasks.register('copyToDist', Copy) {
+    dependsOn tasks.named('jar')
+    from tasks.named('jar').flatMap { it.archiveFile }
+    into rootProject.file('dist')
+}
+
+tasks.named('build') {
+    finalizedBy tasks.named('copyToDist')
+}

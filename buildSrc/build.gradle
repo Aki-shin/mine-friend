@@ -1,0 +1,5 @@
+plugins {
+    id 'groovy-gradle-plugin'
+}
+
+layout.buildDirectory = new File(System.getProperty('user.home'), 'AppData/Local/mine-friend-build/buildSrc')

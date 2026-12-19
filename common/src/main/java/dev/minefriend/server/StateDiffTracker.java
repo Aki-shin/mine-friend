@@ -1,0 +1,839 @@
+package dev.minefriend.server;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import dev.minefriend.brain.BotHardwareBridge;
+
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.TreeSet;
+
+/**
+ * Tracks per-cursor baselines and computes compact {@code state_diff} deltas
+ * between consecutive {@code wait_for_event} wakeups.
+ */
+public final class StateDiffTracker {
+    private static final int MAX_CURSORS = 64;
+    private static final int MAX_NOTABLE_PER_DIFF = 16;
+
+    private static final class Baseline {
+        final long timestampMs;
+        final boolean joined;
+        final boolean alive;
+        final boolean awaitingRespawn;
+        final String dimension;
+        final String biome;
+        final boolean hasSelf;
+        final double x;
+        final double y;
+        final double z;
+        final double health;
+        final int food;
+        final String activeBehavior;
+        final String activeBranch;
+        final String goalText;
+        final Map<String, Integer> inventoryTotals;
+        final Set<String> learnedSkills;
+        final double friendDistance;
+        final Map<String, Long> blocksBroken;
+        final Map<String, Long> blocksPlaced;
+        final long maxNotablePlacementSeq;
+        final int nearbyDropStacks;
+        final int nearbyDropItems;
+        final double totalPathDistance;
+        final long jumpEvents;
+        final long waterTicks;
+        final long airTicks;
+        final boolean hasIsNight;
+        final boolean isNight;
+        final String mainHand;
+        final int mainHandDurability;
+        final boolean underWater;
+        final int airSupply;
+        final int blockLight;
+        final int skyLight;
+        final int hostilesCount;
+        final boolean brainEnabled;
+        final boolean hasVisibleFriend;
+        final String friendName;
+        final boolean friendFlying;
+        final boolean friendFallFlying;
+        final boolean friendSleeping;
+        final String friendVehicle;
+        final boolean friendAlive;
+
+        Baseline(
+                long timestampMs,
+                boolean joined,
+                boolean alive,
+                boolean awaitingRespawn,
+                String dimension,
+                String biome,
+                boolean hasSelf,
+                double x,
+                double y,
+                double z,
+                double health,
+                int food,
+                String activeBehavior,
+                String activeBranch,
+                String goalText,
+                Map<String, Integer> inventoryTotals,
+                Set<String> learnedSkills,
+                double friendDistance,
+                Map<String, Long> blocksBroken,
+                Map<String, Long> blocksPlaced,
+                long maxNotablePlacementSeq,
+                int nearbyDropStacks,
+                int nearbyDropItems,
+                double totalPathDistance,
+                long jumpEvents,
+                long waterTicks,
+                long airTicks,
+                boolean hasIsNight,
+                boolean isNight,
+                String mainHand,
+                int mainHandDurability,
+                boolean underWater,
+                int airSupply,
+                int blockLight,
+                int skyLight,
+                int hostilesCount,
+                boolean brainEnabled,
+                boolean hasVisibleFriend,
+                String friendName,
+                boolean friendFlying,
+                boolean friendFallFlying,
+                boolean friendSleeping,
+                String friendVehicle,
+                boolean friendAlive
+        ) {
+            this.timestampMs = timestampMs;
+            this.joined = joined;
+            this.alive = alive;
+            this.awaitingRespawn = awaitingRespawn;
+            this.dimension = dimension;
+            this.biome = biome;
+            this.hasSelf = hasSelf;
+            this.x = x;
+            this.y = y;
+            this.z = z;
+            this.health = health;
+            this.food = food;
+            this.activeBehavior = activeBehavior;
+            this.activeBranch = activeBranch;
+            this.goalText = goalText;
+            this.inventoryTotals = inventoryTotals;
+            this.learnedSkills = learnedSkills;
+            this.friendDistance = friendDistance;
+            this.blocksBroken = blocksBroken;
+            this.blocksPlaced = blocksPlaced;
+            this.maxNotablePlacementSeq = maxNotablePlacementSeq;
+            this.nearbyDropStacks = nearbyDropStacks;
+            this.nearbyDropItems = nearbyDropItems;
+            this.totalPathDistance = totalPathDistance;
+            this.jumpEvents = jumpEvents;
+            this.waterTicks = waterTicks;
+            this.airTicks = airTicks;
+            this.hasIsNight = hasIsNight;
+            this.isNight = isNight;
+            this.mainHand = mainHand;
+            this.mainHandDurability = mainHandDurability;
+            this.underWater = underWater;
+            this.airSupply = airSupply;
+            this.blockLight = blockLight;
+            this.skyLight = skyLight;
+            this.hostilesCount = hostilesCount;
+            this.brainEnabled = brainEnabled;
+            this.hasVisibleFriend = hasVisibleFriend;
+            this.friendName = friendName;
+            this.friendFlying = friendFlying;
+            this.friendFallFlying = friendFallFlying;
+            this.friendSleeping = friendSleeping;
+            this.friendVehicle = friendVehicle;
+            this.friendAlive = friendAlive;
+        }
+        Baseline withMaxNotablePlacementSeq(long newMaxSeq) {
+            return new Baseline(
+                    timestampMs, joined, alive, awaitingRespawn, dimension, biome, hasSelf,
+                    x, y, z, health, food, activeBehavior, activeBranch, goalText,
+                    inventoryTotals, learnedSkills, friendDistance, blocksBroken, blocksPlaced,
+                    newMaxSeq, nearbyDropStacks, nearbyDropItems,
+                    totalPathDistance, jumpEvents, waterTicks, airTicks,
+                    hasIsNight, isNight, mainHand, mainHandDurability, underWater, airSupply, blockLight, skyLight, hostilesCount, brainEnabled,
+                    hasVisibleFriend, friendName, friendFlying, friendFallFlying, friendSleeping, friendVehicle, friendAlive
+            );
+        }
+    }
+
+    private final Map<String, Baseline> baselines = new LinkedHashMap<>(16, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, Baseline> eldest) {
+            return size() > MAX_CURSORS;
+        }
+    };
+    private final Map<String, String> lastSkillNamesHashes = new LinkedHashMap<>(16, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, String> eldest) {
+            return size() > MAX_CURSORS;
+        }
+    };
+    private final Map<String, String> lastActiveParamsHashes = new LinkedHashMap<>(16, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, String> eldest) {
+            return size() > MAX_CURSORS;
+        }
+    };
+
+    public boolean shouldEmitSkillNames(String rawCursor, String serialized) {
+        String cursor = (rawCursor == null || rawCursor.isBlank()) ? "default" : rawCursor.trim();
+        String val = serialized == null ? "[]" : serialized;
+        synchronized (baselines) {
+            String prev = lastSkillNamesHashes.put(cursor, val);
+            return !Objects.equals(prev, val);
+        }
+    }
+
+    public boolean shouldEmitActiveParams(String rawCursor, String serialized) {
+        String cursor = (rawCursor == null || rawCursor.isBlank()) ? "default" : rawCursor.trim();
+        String val = serialized == null ? "{}" : serialized;
+        synchronized (baselines) {
+            String prev = lastActiveParamsHashes.put(cursor, val);
+            return !Objects.equals(prev, val);
+        }
+    }
+
+    public void recordSentHashes(String rawCursor, String skillNamesSerialized, String activeParamsSerialized) {
+        String cursor = (rawCursor == null || rawCursor.isBlank()) ? "default" : rawCursor.trim();
+        synchronized (baselines) {
+            if (skillNamesSerialized != null) {
+                lastSkillNamesHashes.put(cursor, skillNamesSerialized);
+            }
+            if (activeParamsSerialized != null) {
+                lastActiveParamsHashes.put(cursor, activeParamsSerialized);
+            }
+        }
+    }
+
+    public JsonObject computeAndAdvance(
+            String rawCursor,
+            JsonObject worldSnapshot,
+            JsonObject presenceJson,
+            String activeBehavior,
+            String activeBranch,
+            String goalText,
+            Set<String> learnedSkills
+    ) {
+        return computeAndAdvance(
+                rawCursor, worldSnapshot, presenceJson, activeBehavior, activeBranch, goalText, learnedSkills, null
+        );
+    }
+
+    public JsonObject computeAndAdvance(
+            String rawCursor,
+            JsonObject worldSnapshot,
+            JsonObject presenceJson,
+            String activeBehavior,
+            String activeBranch,
+            String goalText,
+            Set<String> learnedSkills,
+            BotHardwareBridge.ActionTelemetrySnapshot telemetry
+    ) {
+        return computeAndAdvance(
+                rawCursor, worldSnapshot, presenceJson, activeBehavior, activeBranch, goalText, learnedSkills, telemetry, true
+        );
+    }
+
+    public JsonObject computeAndAdvance(
+            String rawCursor,
+            JsonObject worldSnapshot,
+            JsonObject presenceJson,
+            String activeBehavior,
+            String activeBranch,
+            String goalText,
+            Set<String> learnedSkills,
+            BotHardwareBridge.ActionTelemetrySnapshot telemetry,
+            boolean brainEnabled
+    ) {
+        String cursor = (rawCursor == null || rawCursor.isBlank()) ? "default" : rawCursor.trim();
+        Baseline prev;
+        synchronized (baselines) {
+            prev = baselines.get(cursor);
+        }
+        Baseline cur = captureBaseline(worldSnapshot, presenceJson, activeBehavior, activeBranch, goalText, learnedSkills, telemetry, brainEnabled, prev);
+
+        JsonObject out = new JsonObject();
+        out.addProperty("cursor", cursor);
+        if (prev == null) {
+            synchronized (baselines) {
+                baselines.put(cursor, cur);
+            }
+            out.addProperty("first_snapshot", true);
+            out.addProperty("has_changes", false);
+            return out;
+        }
+
+        if (worldSnapshot == null) {
+            out.addProperty("snapshot_unavailable", true);
+        }
+
+        out.addProperty("first_snapshot", false);
+        double elapsedSec = Math.round(Math.max(0L, cur.timestampMs - prev.timestampMs) / 100.0) / 10.0;
+        out.addProperty("elapsed_sec", elapsedSec);
+
+        boolean hasChanges = false;
+
+        if (prev.joined != cur.joined || prev.alive != cur.alive || prev.awaitingRespawn != cur.awaitingRespawn) {
+            JsonObject pc = new JsonObject();
+            pc.addProperty("joined_from", prev.joined);
+            pc.addProperty("joined_to", cur.joined);
+            pc.addProperty("alive_from", prev.alive);
+            pc.addProperty("alive_to", cur.alive);
+            pc.addProperty("awaiting_respawn_from", prev.awaitingRespawn);
+            pc.addProperty("awaiting_respawn_to", cur.awaitingRespawn);
+            out.add("presence_changed", pc);
+            hasChanges = true;
+        }
+
+        if (!Objects.equals(prev.dimension, cur.dimension) && (!prev.dimension.isEmpty() || !cur.dimension.isEmpty())) {
+            JsonObject dc = new JsonObject();
+            dc.addProperty("from", prev.dimension);
+            dc.addProperty("to", cur.dimension);
+            out.add("dimension_changed", dc);
+            hasChanges = true;
+        }
+
+        if (!Objects.equals(prev.biome, cur.biome) && !prev.biome.isEmpty() && !cur.biome.isEmpty()) {
+            JsonObject bc = new JsonObject();
+            bc.addProperty("from", prev.biome);
+            bc.addProperty("to", cur.biome);
+            out.add("biome_changed", bc);
+            hasChanges = true;
+        }
+
+        if (prev.hasSelf && cur.hasSelf && !Double.isNaN(prev.x) && !Double.isNaN(cur.x)) {
+            double dx = cur.x - prev.x;
+            double dy = cur.y - prev.y;
+            double dz = cur.z - prev.z;
+            double moved = Math.sqrt(dx * dx + dy * dy + dz * dz);
+            if (moved >= 0.25) {
+                out.addProperty("moved_blocks", round1(moved));
+                hasChanges = true;
+            }
+        }
+
+        if (prev.hasSelf && cur.hasSelf && !Double.isNaN(prev.health) && !Double.isNaN(cur.health)) {
+            double dh = cur.health - prev.health;
+            if (Math.abs(dh) >= 0.5) {
+                out.addProperty("health_delta", round1(dh));
+                hasChanges = true;
+            }
+        }
+
+        if (prev.hasSelf && cur.hasSelf && prev.food >= 0 && cur.food >= 0 && prev.food != cur.food) {
+            out.addProperty("food_delta", cur.food - prev.food);
+            hasChanges = true;
+        }
+
+        if (prev.hasIsNight && cur.hasIsNight && prev.isNight != cur.isNight) {
+            JsonObject nc = new JsonObject();
+            nc.addProperty("from", prev.isNight);
+            nc.addProperty("to", cur.isNight);
+            out.add("is_night_changed", nc);
+            hasChanges = true;
+        }
+
+        if (prev.hasSelf && cur.hasSelf) {
+            if (!Objects.equals(prev.mainHand, cur.mainHand)) {
+                JsonObject mhc = new JsonObject();
+                mhc.addProperty("from", prev.mainHand);
+                mhc.addProperty("to", cur.mainHand);
+                out.add("main_hand_changed", mhc);
+                hasChanges = true;
+            }
+            if (cur.mainHandDurability >= 0
+                    && cur.mainHandDurability != prev.mainHandDurability
+                    && (cur.mainHandDurability <= 20
+                            || (prev.mainHandDurability >= 0 && prev.mainHandDurability - cur.mainHandDurability >= 10))) {
+                out.addProperty("main_hand_durability", cur.mainHandDurability);
+                hasChanges = true;
+            }
+            if (prev.underWater != cur.underWater) {
+                out.addProperty("under_water", cur.underWater);
+                hasChanges = true;
+            }
+            if (cur.airSupply <= 120 && cur.airSupply != prev.airSupply) {
+                out.addProperty("air_supply", cur.airSupply);
+                hasChanges = true;
+            }
+            int prevEffectiveLight = Math.max(Math.max(0, prev.blockLight), prev.isNight ? 0 : Math.max(0, prev.skyLight));
+            int curEffectiveLight = Math.max(Math.max(0, cur.blockLight), cur.isNight ? 0 : Math.max(0, cur.skyLight));
+            if (cur.blockLight >= 0 && cur.blockLight <= 2 && prevEffectiveLight > 4 && curEffectiveLight <= 2) {
+                out.addProperty("block_light", cur.blockLight);
+                hasChanges = true;
+            }
+        }
+
+        if (cur.hostilesCount != prev.hostilesCount) {
+            JsonObject hc = new JsonObject();
+            hc.addProperty("from", prev.hostilesCount);
+            hc.addProperty("to", cur.hostilesCount);
+            out.add("hostiles_count", hc);
+            hasChanges = true;
+        }
+
+        if (!Objects.equals(prev.activeBehavior, cur.activeBehavior)) {
+            JsonObject behC = new JsonObject();
+            behC.addProperty("from", prev.activeBehavior);
+            behC.addProperty("to", cur.activeBehavior);
+            out.add("behavior_changed", behC);
+            hasChanges = true;
+        }
+
+        if (prev.brainEnabled != cur.brainEnabled) {
+            JsonObject beC = new JsonObject();
+            beC.addProperty("from", prev.brainEnabled);
+            beC.addProperty("to", cur.brainEnabled);
+            out.add("brain_enabled_changed", beC);
+            hasChanges = true;
+        }
+
+        if (!Objects.equals(prev.activeBranch, cur.activeBranch)) {
+            JsonObject brC = new JsonObject();
+            brC.addProperty("from", prev.activeBranch);
+            brC.addProperty("to", cur.activeBranch);
+            out.add("branch_changed", brC);
+            hasChanges = true;
+        }
+
+        if (!Objects.equals(prev.goalText, cur.goalText)) {
+            JsonObject gC = new JsonObject();
+            gC.addProperty("from", prev.goalText);
+            gC.addProperty("to", cur.goalText);
+            out.add("goal_changed", gC);
+            hasChanges = true;
+        }
+
+        if (prev.hasSelf && cur.hasSelf) {
+            JsonObject invDelta = new JsonObject();
+            Set<String> allItems = new TreeSet<>(prev.inventoryTotals.keySet());
+            allItems.addAll(cur.inventoryTotals.keySet());
+            for (String item : allItems) {
+                int delta = cur.inventoryTotals.getOrDefault(item, 0) - prev.inventoryTotals.getOrDefault(item, 0);
+                if (delta != 0) {
+                    invDelta.addProperty(item, delta);
+                }
+            }
+            if (invDelta.size() > 0) {
+                out.add("inventory_delta", invDelta);
+                hasChanges = true;
+            }
+        }
+
+        JsonArray skillsAdded = new JsonArray();
+        for (String s : cur.learnedSkills) {
+            if (!prev.learnedSkills.contains(s)) skillsAdded.add(s);
+        }
+        if (!skillsAdded.isEmpty()) {
+            out.add("skills_added", skillsAdded);
+            hasChanges = true;
+        }
+
+        JsonArray skillsRemoved = new JsonArray();
+        for (String s : prev.learnedSkills) {
+            if (!cur.learnedSkills.contains(s)) skillsRemoved.add(s);
+        }
+        if (!skillsRemoved.isEmpty()) {
+            out.add("skills_removed", skillsRemoved);
+            hasChanges = true;
+        }
+
+        if (!Double.isNaN(prev.friendDistance) && !Double.isNaN(cur.friendDistance)
+                && prev.friendDistance >= 0.0 && cur.friendDistance >= 0.0) {
+            double dd = cur.friendDistance - prev.friendDistance;
+            if (Math.abs(dd) >= 1.0) {
+                out.addProperty("friend_distance_delta", round1(dd));
+                hasChanges = true;
+            }
+        }
+        if (prev.hasVisibleFriend && cur.hasVisibleFriend && Objects.equals(prev.friendName, cur.friendName)) {
+            if (prev.friendFlying != cur.friendFlying) {
+                out.addProperty("friend_flying_changed", cur.friendFlying);
+                hasChanges = true;
+            }
+            if (prev.friendFallFlying != cur.friendFallFlying) {
+                out.addProperty("friend_fall_flying_changed", cur.friendFallFlying);
+                hasChanges = true;
+            }
+            if (prev.friendSleeping != cur.friendSleeping) {
+                out.addProperty("friend_sleeping_changed", cur.friendSleeping);
+                hasChanges = true;
+            }
+            if (!Objects.equals(prev.friendVehicle, cur.friendVehicle)) {
+                out.addProperty("friend_vehicle_changed", cur.friendVehicle);
+                hasChanges = true;
+            }
+            if (prev.friendAlive != cur.friendAlive) {
+                out.addProperty("friend_alive_changed", cur.friendAlive);
+                hasChanges = true;
+            }
+        }
+
+        JsonObject brokenDelta = computeLongDeltaTop(prev.blocksBroken, cur.blocksBroken, 12);
+        if (brokenDelta.size() > 0) {
+            out.add("blocks_broken", brokenDelta);
+            hasChanges = true;
+        }
+
+        JsonObject placedDelta = computeLongDeltaTop(prev.blocksPlaced, cur.blocksPlaced, 12);
+        if (placedDelta.size() > 0) {
+            out.add("blocks_placed", placedDelta);
+            hasChanges = true;
+        }
+
+        Baseline nextBaseline = cur;
+        if (telemetry != null && telemetry.recentNotablePlacements() != null) {
+            JsonArray notableArr = new JsonArray();
+            long emittedMaxSeq = prev.maxNotablePlacementSeq;
+            boolean morePending = false;
+            List<BotHardwareBridge.PlacedNotableBlock> list = telemetry.recentNotablePlacements();
+            for (int i = 0; i < list.size(); i++) {
+                BotHardwareBridge.PlacedNotableBlock nb = list.get(i);
+                if (nb.seq() <= prev.maxNotablePlacementSeq) continue;
+                if (notableArr.size() >= MAX_NOTABLE_PER_DIFF) {
+                    morePending = true;
+                    break;
+                }
+                JsonObject no = new JsonObject();
+                no.addProperty("id", nb.blockId());
+                no.addProperty("x", nb.x());
+                no.addProperty("y", nb.y());
+                no.addProperty("z", nb.z());
+                notableArr.add(no);
+                if (nb.seq() > emittedMaxSeq) {
+                    emittedMaxSeq = nb.seq();
+                }
+            }
+            if (!notableArr.isEmpty()) {
+                out.add("notable_blocks_placed", notableArr);
+                hasChanges = true;
+            }
+            if (morePending) {
+                out.addProperty("notable_blocks_more_pending", true);
+                nextBaseline = cur.withMaxNotablePlacementSeq(emittedMaxSeq);
+            }
+        }
+
+        if (prev.hasSelf && cur.hasSelf && telemetry != null) {
+            JsonObject motion = new JsonObject();
+            double netDisp = (!Double.isNaN(prev.x) && !Double.isNaN(cur.x))
+                    ? Math.sqrt(Math.pow(cur.x - prev.x, 2) + Math.pow(cur.y - prev.y, 2) + Math.pow(cur.z - prev.z, 2))
+                    : 0.0;
+            double pathDelta = Math.max(0.0, cur.totalPathDistance - prev.totalPathDistance);
+            long jumpsDelta = Math.max(0L, cur.jumpEvents - prev.jumpEvents);
+            double waterSec = Math.max(0L, cur.waterTicks - prev.waterTicks) / 20.0;
+            double airSec = Math.max(0L, cur.airTicks - prev.airTicks) / 20.0;
+            double taskAge = Math.max(0.0, telemetry.activeTaskAgeSec());
+            if (netDisp >= 0.05 || pathDelta >= 0.05 || jumpsDelta > 0L
+                    || waterSec >= 0.05 || airSec >= 0.05 || taskAge >= 0.05) {
+                motion.addProperty("net_displacement", round1(netDisp));
+                motion.addProperty("path_distance", round1(pathDelta));
+                motion.addProperty("jumps", jumpsDelta);
+                motion.addProperty("water_sec", round1(waterSec));
+                motion.addProperty("air_sec", round1(airSec));
+                motion.addProperty("task_age_sec", round1(taskAge));
+                out.add("motion", motion);
+                if (pathDelta >= 0.3 || jumpsDelta > 0L) {
+                    hasChanges = true;
+                }
+            }
+        }
+
+        if (cur.nearbyDropStacks != prev.nearbyDropStacks
+                || Math.abs(cur.nearbyDropItems - prev.nearbyDropItems) >= 4) {
+            JsonObject dropsSummary = new JsonObject();
+            dropsSummary.addProperty("stacks", cur.nearbyDropStacks);
+            dropsSummary.addProperty("items", cur.nearbyDropItems);
+            out.add("nearby_drops", dropsSummary);
+            hasChanges = true;
+        }
+
+        synchronized (baselines) {
+            baselines.put(cursor, nextBaseline);
+        }
+        out.addProperty("has_changes", hasChanges);
+        return out;
+    }
+
+    private static JsonObject computeLongDeltaTop(Map<String, Long> prev, Map<String, Long> cur, int cap) {
+        List<Map.Entry<String, Long>> deltas = new ArrayList<>();
+        for (Map.Entry<String, Long> e : cur.entrySet()) {
+            long diff = e.getValue() - prev.getOrDefault(e.getKey(), 0L);
+            if (diff > 0L) {
+                deltas.add(Map.entry(e.getKey(), diff));
+            }
+        }
+        deltas.sort(Map.Entry.<String, Long>comparingByValue().reversed());
+        JsonObject out = new JsonObject();
+        int count = 0;
+        for (Map.Entry<String, Long> d : deltas) {
+            out.addProperty(d.getKey(), d.getValue());
+            if (++count >= cap) break;
+        }
+        return out;
+    }
+
+    public void reset() {
+        synchronized (baselines) {
+            baselines.clear();
+        }
+    }
+
+    private static Baseline captureBaseline(
+            JsonObject snap,
+            JsonObject presenceJson,
+            String activeBehavior,
+            String activeBranch,
+            String goalText,
+            Set<String> learnedSkills,
+            BotHardwareBridge.ActionTelemetrySnapshot telemetry,
+            boolean brainEnabled,
+            Baseline prevFallback
+    ) {
+        if (snap == null && prevFallback != null) {
+            Map<String, Long> brokenMap = (telemetry != null && telemetry.blocksBroken() != null)
+                    ? telemetry.blocksBroken() : prevFallback.blocksBroken;
+            Map<String, Long> placedMap = (telemetry != null && telemetry.blocksPlaced() != null)
+                    ? telemetry.blocksPlaced() : prevFallback.blocksPlaced;
+            long maxSeq = prevFallback.maxNotablePlacementSeq;
+            if (telemetry != null && telemetry.recentNotablePlacements() != null) {
+                for (BotHardwareBridge.PlacedNotableBlock nb : telemetry.recentNotablePlacements()) {
+                    if (nb.seq() > maxSeq) maxSeq = nb.seq();
+                }
+            }
+            Set<String> skillsCopy = learnedSkills != null ? new LinkedHashSet<>(learnedSkills) : prevFallback.learnedSkills;
+            return new Baseline(
+                    System.currentTimeMillis(),
+                    presenceJson != null ? boolOr(presenceJson, "joined", prevFallback.joined) : prevFallback.joined,
+                    presenceJson != null ? boolOr(presenceJson, "alive", prevFallback.alive) : prevFallback.alive,
+                    presenceJson != null ? boolOr(presenceJson, "awaiting_respawn", prevFallback.awaitingRespawn) : prevFallback.awaitingRespawn,
+                    prevFallback.dimension,
+                    prevFallback.biome,
+                    prevFallback.hasSelf,
+                    prevFallback.x, prevFallback.y, prevFallback.z,
+                    prevFallback.health,
+                    prevFallback.food,
+                    activeBehavior == null ? "" : activeBehavior.trim(),
+                    activeBranch == null ? "" : activeBranch.trim(),
+                    goalText == null ? "" : goalText.trim(),
+                    prevFallback.inventoryTotals,
+                    Set.copyOf(skillsCopy),
+                    prevFallback.friendDistance,
+                    brokenMap,
+                    placedMap,
+                    maxSeq,
+                    prevFallback.nearbyDropStacks,
+                    prevFallback.nearbyDropItems,
+                    telemetry != null ? telemetry.totalPathDistance() : prevFallback.totalPathDistance,
+                    telemetry != null ? telemetry.jumpEvents() : prevFallback.jumpEvents,
+                    telemetry != null ? telemetry.waterTicks() : prevFallback.waterTicks,
+                    telemetry != null ? telemetry.airTicks() : prevFallback.airTicks,
+                    prevFallback.hasIsNight,
+                    prevFallback.isNight,
+                    prevFallback.mainHand,
+                    prevFallback.mainHandDurability,
+                    prevFallback.underWater,
+                    prevFallback.airSupply,
+                    prevFallback.blockLight,
+                    prevFallback.skyLight,
+                    prevFallback.hostilesCount,
+                    brainEnabled,
+                    prevFallback.hasVisibleFriend,
+                    prevFallback.friendName,
+                    prevFallback.friendFlying,
+                    prevFallback.friendFallFlying,
+                    prevFallback.friendSleeping,
+                    prevFallback.friendVehicle,
+                    prevFallback.friendAlive
+            );
+        }
+
+        JsonObject pres = presenceJson;
+        if (pres == null && snap != null && snap.has("presence") && snap.get("presence").isJsonObject()) {
+            pres = snap.getAsJsonObject("presence");
+        }
+        boolean joined = boolOr(pres, "joined", snap != null && boolOr(snap, "in_world", false));
+        boolean alive = boolOr(pres, "alive", snap != null && boolOr(snap, "in_world", false));
+        boolean awaitingRespawn = boolOr(pres, "awaiting_respawn", false);
+
+        String dimension = snap != null ? strOr(snap, "dimension", "") : "";
+        String biome = snap != null ? strOr(snap, "biome", "") : "";
+        boolean hasIsNight = snap != null && snap.has("is_night") && snap.get("is_night").isJsonPrimitive();
+        boolean isNight = hasIsNight && snap.get("is_night").getAsBoolean();
+
+        boolean hasSelf = snap != null && snap.has("self") && snap.get("self").isJsonObject();
+        double x = Double.NaN, y = Double.NaN, z = Double.NaN, health = Double.NaN;
+        int food = -1;
+        String mainHand = "";
+        int mainHandDurability = -1;
+        boolean underWater = false;
+        int airSupply = 300;
+        int blockLight = -1;
+        int skyLight = 15;
+        Map<String, Integer> inv = new LinkedHashMap<>();
+
+        if (hasSelf) {
+            JsonObject self = snap.getAsJsonObject("self");
+            if (self.has("pos") && self.get("pos").isJsonObject()) {
+                JsonObject p = self.getAsJsonObject("pos");
+                x = dblOr(p, "x", Double.NaN);
+                y = dblOr(p, "y", Double.NaN);
+                z = dblOr(p, "z", Double.NaN);
+            }
+            health = dblOr(self, "health", Double.NaN);
+            food = intOr(self, "food", -1);
+            mainHand = strOr(self, "main_hand", "");
+            mainHandDurability = intOr(self, "main_hand_durability", -1);
+            underWater = boolOr(self, "under_water", false);
+            airSupply = intOr(self, "air_supply", 300);
+            blockLight = intOr(self, "block_light", -1);
+            skyLight = intOr(self, "sky_light", 15);
+            if (self.has("inventory_totals") && self.get("inventory_totals").isJsonObject()) {
+                for (Map.Entry<String, JsonElement> e : self.getAsJsonObject("inventory_totals").entrySet()) {
+                    if (e.getValue().isJsonPrimitive() && e.getValue().getAsJsonPrimitive().isNumber()) {
+                        inv.put(e.getKey(), e.getValue().getAsInt());
+                    }
+                }
+            }
+        }
+
+        double friendDist = Double.NaN;
+        boolean hasVisFriend = false;
+        String friendName = "";
+        boolean friendFlying = false;
+        boolean friendFallFlying = false;
+        boolean friendSleeping = false;
+        String friendVehicle = "";
+        boolean friendAlive = true;
+        if (snap != null && snap.has("friend") && snap.get("friend").isJsonObject()) {
+            JsonObject fObj = snap.getAsJsonObject("friend");
+            friendDist = dblOr(fObj, "distance", Double.NaN);
+            boolean sameDim = boolOr(fObj, "same_dimension", true);
+            boolean vis = boolOr(fObj, "visible", true);
+            hasVisFriend = sameDim && vis;
+            friendName = strOr(fObj, "name", "");
+            if (hasVisFriend) {
+                friendFlying = boolOr(fObj, "flying", false);
+                friendFallFlying = boolOr(fObj, "fall_flying", false);
+                friendSleeping = boolOr(fObj, "sleeping", false);
+                friendVehicle = strOr(fObj, "vehicle_type", "");
+                friendAlive = boolOr(fObj, "is_alive", true);
+            }
+        }
+
+        int dropStacks = 0;
+        int dropItems = 0;
+        int hostilesCount = 0;
+        if (snap != null && snap.has("nearby_entities") && snap.get("nearby_entities").isJsonObject()) {
+            JsonObject ne = snap.getAsJsonObject("nearby_entities");
+            if (ne.has("hostiles") && ne.get("hostiles").isJsonArray()) {
+                hostilesCount = ne.getAsJsonArray("hostiles").size();
+            }
+            if (ne.has("dropped_stacks_total") && ne.get("dropped_stacks_total").isJsonPrimitive()) {
+                dropStacks = Math.max(0, ne.get("dropped_stacks_total").getAsInt());
+                dropItems = Math.max(dropStacks, intOr(ne, "dropped_items_total", dropStacks));
+            } else if (ne.has("dropped_items") && ne.get("dropped_items").isJsonArray()) {
+                JsonArray arr = ne.getAsJsonArray("dropped_items");
+                dropStacks = arr.size();
+                dropItems = arr.size();
+            }
+        }
+
+        Map<String, Long> brokenMap = (telemetry != null && telemetry.blocksBroken() != null)
+                ? telemetry.blocksBroken() : Map.of();
+        Map<String, Long> placedMap = (telemetry != null && telemetry.blocksPlaced() != null)
+                ? telemetry.blocksPlaced() : Map.of();
+        long maxSeq = 0L;
+        if (telemetry != null && telemetry.recentNotablePlacements() != null) {
+            for (BotHardwareBridge.PlacedNotableBlock nb : telemetry.recentNotablePlacements()) {
+                if (nb.seq() > maxSeq) maxSeq = nb.seq();
+            }
+        }
+
+        Set<String> skillsCopy = learnedSkills != null ? new LinkedHashSet<>(learnedSkills) : Set.of();
+
+        return new Baseline(
+                System.currentTimeMillis(),
+                joined,
+                alive,
+                awaitingRespawn,
+                dimension,
+                biome,
+                hasSelf,
+                x, y, z,
+                health,
+                food,
+                activeBehavior == null ? "" : activeBehavior.trim(),
+                activeBranch == null ? "" : activeBranch.trim(),
+                goalText == null ? "" : goalText.trim(),
+                Map.copyOf(inv),
+                Set.copyOf(skillsCopy),
+                friendDist,
+                brokenMap,
+                placedMap,
+                maxSeq,
+                dropStacks,
+                dropItems,
+                telemetry != null ? telemetry.totalPathDistance() : 0.0,
+                telemetry != null ? telemetry.jumpEvents() : 0L,
+                telemetry != null ? telemetry.waterTicks() : 0L,
+                telemetry != null ? telemetry.airTicks() : 0L,
+                hasIsNight,
+                isNight,
+                mainHand,
+                mainHandDurability,
+                underWater,
+                airSupply,
+                blockLight,
+                skyLight,
+                hostilesCount,
+                brainEnabled,
+                hasVisFriend,
+                friendName,
+                friendFlying,
+                friendFallFlying,
+                friendSleeping,
+                friendVehicle,
+                friendAlive
+        );
+    }
+
+    private static String strOr(JsonObject obj, String key, String def) {
+        return obj != null && obj.has(key) && obj.get(key).isJsonPrimitive() ? obj.get(key).getAsString() : def;
+    }
+
+    private static boolean boolOr(JsonObject obj, String key, boolean def) {
+        return obj != null && obj.has(key) && obj.get(key).isJsonPrimitive() ? obj.get(key).getAsBoolean() : def;
+    }
+
+    private static double dblOr(JsonObject obj, String key, double def) {
+        return obj != null && obj.has(key) && obj.get(key).isJsonPrimitive() && obj.get(key).getAsJsonPrimitive().isNumber()
+                ? obj.get(key).getAsDouble() : def;
+    }
+
+    private static int intOr(JsonObject obj, String key, int def) {
+        return obj != null && obj.has(key) && obj.get(key).isJsonPrimitive() && obj.get(key).getAsJsonPrimitive().isNumber()
+                ? obj.get(key).getAsInt() : def;
+    }
+
+    private static double round1(double v) {
+        return Math.round(v * 10.0) / 10.0;
+    }
+}

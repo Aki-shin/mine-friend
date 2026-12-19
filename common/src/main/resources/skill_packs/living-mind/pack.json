@@ -1,0 +1,15 @@
+{
+  "id": "living-mind",
+  "version": "3.5.0",
+  "kind": "addon",
+  "description": "Mod-agnostic autonomous personality & living-drives cognitive addon (curiosity/boredom/autonomy/social_affinity drives, throttled mood/relationship baselines, and AFK-backed curiosity_spark / boredom_impulse noticing).",
+  "defaultBehavior": "",
+  "cognitionHooks": [
+    "cognition/living_drives",
+    "cognition/social_noticer"
+  ],
+  "files": [
+    "cognition/living_drives.js",
+    "cognition/social_noticer.js"
+  ]
+}

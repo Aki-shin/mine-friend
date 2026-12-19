@@ -1,0 +1,25 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "dev.minefriend.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "mixins": [
+    "AbstractContainerMenuAccessor",
+    "ConnectionAccessor",
+    "DisplayAccessor",
+    "MinecraftServerMixin",
+    "PlayerListMixin",
+    "ServerLevelSoundMixin",
+    "TextDisplayAccessor"
+  ],
+  "client": [
+    "MinecraftClientMixin",
+    "KeyboardInputMixin",
+    "ChatComponentMixin",
+    "AbstractClientPlayerSkinMixin"
+  ],
+  "server": [],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

@@ -1,0 +1,56 @@
+plugins {
+    id 'multiloader-loader'
+    id 'fabric-loom'
+}
+
+dependencies {
+    compileOnly files(rootProject.file('libs/rhino-shaded.jar'))
+    compileOnly 'de.maxhenkel.voicechat:voicechat-api:2.5.36'
+    minecraft "com.mojang:minecraft:${minecraft_version}"
+    mappings loom.layered {
+        officialMojangMappings()
+        parchment("org.parchmentmc.data:parchment-${parchment_minecraft}:${parchment_version}@zip")
+    }
+    modImplementation "net.fabricmc:fabric-loader:${fabric_loader_version}"
+}
+
+loom {
+    def aw = project(':common').file("src/main/resources/${mod_id}.accesswidener")
+    if (aw.exists()) {
+        accessWidenerPath.set(aw)
+    }
+    mixin {
+        defaultRefmapName.set("${mod_id}.refmap.json")
+    }
+}
+
+tasks.named('jar', Jar) {
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    from(zipTree(rootProject.file('libs/rhino-shaded.jar'))) {
+        exclude 'META-INF/**'
+    }
+}
+
+tasks.register('copyToDist', Copy) {
+    dependsOn tasks.named('remapJar')
+    from tasks.named('remapJar').flatMap { it.archiveFile }
+    into rootProject.file('dist')
+}
+
+tasks.named('build') {
+    finalizedBy tasks.named('copyToDist')
+}
+
+processResources {
+    filesMatching('minefriend.mixins.json') {
+        filter { String line ->
+            line.contains('"required": true,')
+                    ? line + '\n  "refmap": "' + mod_id + '.refmap.json",'
+                    : line
+        }
+    }
+}
+
+tasks.matching { it.name == 'remapSourcesJar' }.configureEach {
+    enabled = false
+}

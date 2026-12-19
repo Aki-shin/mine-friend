@@ -1,0 +1,31 @@
+modLoader = "javafml"
+loaderVersion = "${neoforge_loader_version_range}"
+license = "${license}"
+
+[[mods]]
+modId = "minefriend_tts"
+version = "${version}"
+displayName = "MineFriend TTS Addon"
+authors = "${mod_author}"
+description = '''Optional pluggable Text-to-Speech addon for MineFriend + Simple Voice Chat (supports local CLI like Piper/Edge-TTS/Silero and OpenAI-compatible HTTP TTS servers).'''
+
+[[dependencies.minefriend_tts]]
+modId = "neoforge"
+type = "required"
+versionRange = "[21.1,)"
+ordering = "NONE"
+side = "BOTH"
+
+[[dependencies.minefriend_tts]]
+modId = "minefriend"
+type = "required"
+versionRange = "[${version},)"
+ordering = "AFTER"
+side = "BOTH"
+
+[[dependencies.minefriend_tts]]
+modId = "voicechat"
+type = "optional"
+versionRange = "[0,)"
+ordering = "AFTER"
+side = "BOTH"
