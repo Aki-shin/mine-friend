@@ -191,20 +191,20 @@ module.exports = {
       var fbMod = String(cfg.fallback);
       try {
         var fbLoaded = require(fbMod);
-        if (typeof __recordActiveBranch === "function") __recordActiveBranch(fbMod);
+        if (typeof __recordActiveBranch === "function") __recordActiveBranch(fbMod, true);
         return runNode(fbLoaded, ctx, cfg.fallbackParams || {});
       } catch (fbErr) {
         try {
           if (ctx.raw && typeof ctx.raw.clearControls === "function") ctx.raw.clearControls();
         } catch (ignoreFbClear) {}
-        if (typeof __recordActiveBranch === "function") __recordActiveBranch("kernel/idle");
+        if (typeof __recordActiveBranch === "function") __recordActiveBranch("kernel/idle", true);
         reportScriptError(ctx, "kernel_fb_err_" + fbMod, fbMod, fbErr);
         return "RUNNING";
       }
     }
 
     ctx.raw.clearControls();
-    if (typeof __recordActiveBranch === "function") __recordActiveBranch("kernel/idle");
+    if (typeof __recordActiveBranch === "function") __recordActiveBranch("kernel/idle", true);
     return "RUNNING";
   }
 };

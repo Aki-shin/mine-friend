@@ -146,7 +146,7 @@ module.exports = {
         return;
       }
 
-      var timeoutMs = (exp.timeoutSec || 22) * 1000;
+      var timeoutMs = (exp.timeoutSec || 45) * 1000;
       if (now - tr.lastProgMs >= timeoutMs) {
         var surfaceMatches = ctx.sensors.scanSurfaceBlocks(exp.item || "", 64, 3);
         var diag = surfaceMatches.length > 0
@@ -157,7 +157,7 @@ module.exports = {
         ctx.events.publishCognitive("action_stalled", intent.id || "stall", diag, {
           id: intent.id, goal: intent.goal, gained: tr.totalGained, target: target,
           nearest_surface_dist: surfaceMatches.length > 0 ? Math.round(surfaceMatches[0].distance) : -1
-        }, 30);
+        }, 45);
       }
     } else if (expType === "structure_complete") {
       var bp = ctx.state.getScratch("shelter_blueprint", null);

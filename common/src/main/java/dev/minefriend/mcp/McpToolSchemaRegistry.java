@@ -27,7 +27,7 @@ final class McpToolSchemaRegistry {
         waitProps.add("diff_cursor", prop("string", "Optional cursor ID for computing incremental `state_diff` since the previous wakeup (e.g. 'sensory', 'brain', or 'default')."));
         waitProps.add("include_full_snapshot", prop("boolean", "Include full `world_snapshot` and verbose `learned_skills` catalog instead of compact diff-centric summary (default false)."));
         waitProps.add("include_audio", prop("boolean", "Include inline base64 audio blocks for recent `voice_utterance` events (capped at 2 per response; default true)."));
-        JsonObject eventTypesProp = prop("array", "Optional filter of event types (voice_utterance, voice_transcript, chat_message, server_message, peer_speech, peer_message, internal_signal, peripheral_sight, friend_state_changed, friend_built, friend_died, hostile_noticed, item_received, novel_block_seen, curiosity_spark, boredom_impulse, self_goal_ready, task_completed, queue_completed, task_failed, task_stalled, queue_dropped, auto_respawned, auto_respawn_halted, autonomous_impulse, missing_skill, goal_completed, goal_failed, companion_died, action_stalled, uncollected_drops, field_stations_left, peer_sleeping, friend_activity_changed, ltm_place_entered, behavior_notice, damage_taken, script_error, world_joined, world_left).");
+        JsonObject eventTypesProp = prop("array", "Optional filter of event types (voice_utterance, voice_transcript, chat_message, server_message, peer_speech, peer_message, internal_signal, peripheral_sight, friend_state_changed, friend_built, friend_died, hostile_noticed, item_received, novel_block_seen, curiosity_spark, boredom_impulse, self_goal_ready, task_completed, queue_completed, task_failed, task_stalled, queue_dropped, auto_respawned, auto_respawn_halted, autonomous_impulse, missing_skill, goal_completed, goal_failed, companion_died, action_stalled, uncollected_drops, field_stations_left, peer_sleeping, friend_activity_changed, ltm_place_entered, behavior_notice, damage_taken, script_error, brain_paused, brain_resumed, world_joined, world_left).");
         JsonObject strItem = new JsonObject();
         strItem.addProperty("type", "string");
         eventTypesProp.add("items", strItem);
@@ -228,7 +228,7 @@ final class McpToolSchemaRegistry {
                         "read_map", "upsert_zone", "upsert_poi", "remove_map_entry")));
         memProps.add("name", prop("string", "Waypoint or LTM entry name (or fallback id for map actions)."));
         memProps.add("id", prop("string", "Zone, POI, or goal identifier."));
-        memProps.add("kind", prop("string", "Zone/POI kind (e.g. 'base', 'farm', 'ore', 'cave', 'hazard') OR map category ('zone'|'container'|'poi') for action='remove_map_entry'."));
+        memProps.add("kind", prop("string", "Zone/POI kind (e.g. 'base', 'farm', 'ore', 'cave', 'hazard'), signal kind for action='emit_signal' (default 'notice', <=48 chars), OR map category ('zone'|'container'|'poi') for action='remove_map_entry'."));
         memProps.add("type", enumProp("string", "LTM record type for action='store_ltm'.",
                 List.of("place", "rule_or_promise", "friend_preference", "adventure_memory")));
         memProps.add("dimension", prop("string", "Dimension ID (defaults to current dimension)."));
@@ -268,6 +268,7 @@ final class McpToolSchemaRegistry {
         memProps.add("blocked_by", prop("string", "Optional blocker note or skill id for upsert_self_goal when status='blocked'."));
         memProps.add("target", enumProp("string", "Target loop for action='emit_signal'.",
                 List.of("brain", "sensory", "coder", "all")));
+        memProps.add("exclude_cursor", prop("string", "Optional cursor ID to exclude from receiving this `emit_signal` event (prevents self-echo when target='all')."));
         JsonObject goalItemProps = new JsonObject();
         goalItemProps.add("id", prop("string", "Goal identifier."));
         goalItemProps.add("title", prop("string", "Short goal description."));

@@ -157,6 +157,18 @@ public final class BotHardwareBridge {
         return BridgeTickState.isCrafting3x3Menu(menu);
     }
 
+    public long getTotalBlocksBroken() {
+        return tickState.totalBlocksBroken.get();
+    }
+
+    public long getTotalBlocksPlaced() {
+        return tickState.totalBlocksPlaced.get();
+    }
+
+    public float getServerMiningProgress() {
+        return tickState.serverMiningProgress;
+    }
+
     public void bindReadOnlyTarget(Player botPlayer, Level worldLevel, Player humanFriend, boolean isServerMode) {
         this.tickState.player = botPlayer;
         this.tickState.level = worldLevel;
@@ -937,6 +949,7 @@ public final class BotHardwareBridge {
         public boolean isUsingItem() { return tickState.player != null && tickState.player.isUsingItem(); }
         public int getItemUseTicks() { return tickState.player != null ? tickState.player.getTicksUsingItem() : 0; }
         public float getAttackCharge() { return tickState.player != null ? tickState.player.getAttackStrengthScale(0.5f) : 1.0f; }
+        public float getMiningProgress() { return tickState.serverMiningProgress; }
         public int getSelectedSlot() { return tickState.player != null ? tickState.player.getInventory().selected : 0; }
         public String getMainHandId() { return tickState.player != null ? BridgeTickState.itemId(tickState.player.getMainHandItem()) : "minecraft:air"; }
         public String getOffHandId() { return tickState.player != null ? BridgeTickState.itemId(tickState.player.getOffhandItem()) : "minecraft:air"; }
@@ -990,9 +1003,27 @@ public final class BotHardwareBridge {
         public double getX() { return isVisible() ? tickState.friendEntity.getX() : (tickState.player != null ? tickState.player.getX() : 0.0); }
         public double getY() { return isVisible() ? tickState.friendEntity.getY() : (tickState.player != null ? tickState.player.getY() : 0.0); }
         public double getZ() { return isVisible() ? tickState.friendEntity.getZ() : (tickState.player != null ? tickState.player.getZ() : 0.0); }
-        public double getVx() { return isVisible() ? tickState.friendEntity.getDeltaMovement().x : 0.0; }
-        public double getVy() { return isVisible() ? tickState.friendEntity.getDeltaMovement().y : 0.0; }
-        public double getVz() { return isVisible() ? tickState.friendEntity.getDeltaMovement().z : 0.0; }
+        private Vec3 visibleFriendVelocity() {
+            if (!isVisible() || tickState.friendEntity == null) {
+                return Vec3.ZERO;
+            }
+            Player f = tickState.friendEntity;
+            if (f instanceof ServerPlayer sp) {
+                Vec3 km = sp.getKnownMovement();
+                if (km != null && km.lengthSqr() > 1e-9) {
+                    return km;
+                }
+                return new Vec3(sp.getX() - sp.xo, sp.getY() - sp.yo, sp.getZ() - sp.zo);
+            }
+            Vec3 dm = f.getDeltaMovement();
+            if (dm != null && dm.lengthSqr() > 1e-9) {
+                return dm;
+            }
+            return new Vec3(f.getX() - f.xo, f.getY() - f.yo, f.getZ() - f.zo);
+        }
+        public double getVx() { return visibleFriendVelocity().x; }
+        public double getVy() { return visibleFriendVelocity().y; }
+        public double getVz() { return visibleFriendVelocity().z; }
         public float getYaw() { return isVisible() ? tickState.friendEntity.getYRot() : 0.0f; }
         public float getPitch() { return isVisible() ? tickState.friendEntity.getXRot() : 0.0f; }
         public double getDistance() {

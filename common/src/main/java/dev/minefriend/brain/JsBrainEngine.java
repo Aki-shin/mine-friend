@@ -141,6 +141,7 @@ public final class JsBrainEngine {
     private final AtomicLong activeParamsVersion = new AtomicLong(1L);
 
     private volatile String activeBranchName = "idle";
+    private volatile boolean passiveBranch = true;
     private volatile String lastStatus = "IDLE";
     private volatile String lastRuntimeError = null;
     private volatile String lastCognitionRuntimeError = null;
@@ -223,8 +224,21 @@ public final class JsBrainEngine {
         return activeBranchName != null ? activeBranchName : "idle";
     }
 
+    public boolean isPassiveBranchActive() {
+        return passiveBranch;
+    }
+
     public void resetActiveBranchToIdle() {
         this.activeBranchName = "idle";
+        this.passiveBranch = true;
+    }
+
+    public String getTaskQueueHeadId() {
+        return taskQueue.getTrackedHeadTaskId();
+    }
+
+    public int getTaskQueueHeadStallTimeoutSec() {
+        return taskQueue.getTrackedHeadStallTimeoutSec();
     }
 
     public void tick(BotHardwareBridge bridge) {
@@ -360,7 +374,7 @@ public final class JsBrainEngine {
                             }
                         }
                     }
-                    if (wasQueuedTask && "behaviors/kernel".equals(activeBehaviorName) && getTaskQueueSize() > 0
+                    if (failedReflex == null && wasQueuedTask && "behaviors/kernel".equals(activeBehaviorName) && getTaskQueueSize() > 0
                             && (e instanceof JsSandboxRuntime.QueryTimeoutError || consecutiveTickErrors + 1 >= 3)) {
                         Constants.LOG.warn("JS queued task aborted in {}: {}", activeBehaviorName, msg);
                         taskQueue.failCurrentFromJs("Tick aborted: " + msg);
@@ -592,6 +606,7 @@ public final class JsBrainEngine {
                 config.setActiveParamsJson(this.activeParamsJson, true);
             }
             this.activeParamsVersion.incrementAndGet();
+            eventBus.markActivityNow();
             eventBus.clearRepeatedActivity();
             return getStatusJson();
         }
@@ -606,6 +621,7 @@ public final class JsBrainEngine {
         config.setActiveParamsJson(this.activeParamsJson, true);
         this.activeParamsVersion.incrementAndGet();
         this.activeBehaviorStartedAtMs = System.currentTimeMillis();
+        eventBus.markActivityNow();
         eventBus.clearRepeatedActivity();
         return getStatusJson();
     }
@@ -1052,6 +1068,9 @@ public final class JsBrainEngine {
                 if (!readOnly && args.length > 0 && args[0] != null) {
                     String br = Context.toString(args[0]);
                     activeBranchName = br;
+                    boolean passive = (args.length > 1 && args[1] != null && Context.toBoolean(args[1]))
+                            || "kernel/idle".equals(br) || "idle".equals(br);
+                    passiveBranch = passive;
                     if ("kernel/idle".equals(br)) {
                         executingQueuedTask = false;
                     }

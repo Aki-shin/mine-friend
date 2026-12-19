@@ -510,6 +510,8 @@ export interface BotContext {
     readonly usingItem: boolean;
     readonly itemUseTicks: number;
     readonly attackCharge: number;
+    /** Incremental server-side block breaking progress in `[0..1]` (`0` when not actively mining). */
+    readonly miningProgress: number;
     readonly selectedSlot: number;
     readonly mainHandId: string;
     readonly offHandId: string;
@@ -569,7 +571,7 @@ export interface BotContext {
     useItemOnce(hand: "main" | "off"): boolean;
     attackEntity(entityId: number): boolean;
     interactEntity(entityId: number, hand: "main" | "off", sneak?: boolean): boolean;
-    /** Advances mining on the target block face for 1 tick (checks LOS to block center or target face). Returns `true` ONLY on the tick the block breaks (or if already air); returns `false` on every intermediate mining tick as well as out-of-reach/occluded attempts — do NOT abort solely because intermediate ticks return `false`. */
+    /** Advances mining on the target block face for 1 tick using multi-face `VoxelShape`-aware LOS. Returns `true` ONLY on the tick the block breaks (or if already air); returns `false` on intermediate mining ticks as well as out-of-reach/occluded/unbreakable attempts — inspect `ctx.self.miningProgress` (`0..1`) to distinguish active mining from blocked targets. */
     mineBlockFace(x: number, y: number, z: number, face: DirectionName): boolean;
     abortMine(): void;
     interactBlockFace(x: number, y: number, z: number, face: DirectionName, hitX: number, hitY: number, hitZ: number, hand: "main" | "off", insideBlock: boolean): boolean;

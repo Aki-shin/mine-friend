@@ -190,6 +190,33 @@ final class JsTaskQueue {
         }
     }
 
+    String getTrackedHeadTaskId() {
+        return trackedHeadTaskId != null ? trackedHeadTaskId : "";
+    }
+
+    int getTrackedHeadStallTimeoutSec() {
+        JsBrainEngine.QueuedTask head;
+        synchronized (queue) {
+            head = queue.peekFirst();
+        }
+        if (head == null || head.paramsJson() == null || head.paramsJson().isBlank()) {
+            return 0;
+        }
+        try {
+            JsonElement parsed = JsonParser.parseString(head.paramsJson());
+            if (!parsed.isJsonObject()) return 0;
+            JsonObject pObj = parsed.getAsJsonObject();
+            if (pObj.has("stallTimeoutSec") && pObj.get("stallTimeoutSec").isJsonPrimitive()) {
+                double val = pObj.get("stallTimeoutSec").getAsDouble();
+                if (Double.isFinite(val) && val > 0.0) {
+                    return (int) Math.max(5L, Math.min(300L, Math.round(val)));
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return 0;
+    }
+
     double getTrackedHeadAgeSecOrZero() {
         String id = trackedHeadTaskId;
         long started = trackedHeadStartedAtMs;
@@ -285,11 +312,19 @@ final class JsTaskQueue {
         }
         String summary = "Completed queued task '" + head.label() + "' (remaining=" + remaining + ")";
         eventBus.logActivity(summary);
-        eventBus.publish("task_completed", summary, data);
         if (remaining == 0) {
-            JsonObject qData = data.deepCopy();
+            JsonObject qData = new JsonObject();
+            qData.addProperty("task_id", head.id());
+            qData.addProperty("module", head.module());
+            qData.addProperty("label", head.label());
+            qData.addProperty("remaining_queue_size", remaining);
             String qSummary = "Task queue completed (last task: '" + head.label() + "')";
-            eventBus.publish("queue_completed", qSummary, qData);
+            eventBus.publishBatch(List.of(
+                    new EventBusQueue.PendingEventSpec("task_completed", summary, data),
+                    new EventBusQueue.PendingEventSpec("queue_completed", qSummary, qData)
+            ));
+        } else {
+            eventBus.publish("task_completed", summary, data);
         }
         AgentStateService st = agentStateSupplier.get();
         if (st != null) {

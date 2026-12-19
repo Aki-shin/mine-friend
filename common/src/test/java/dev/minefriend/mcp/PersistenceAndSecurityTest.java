@@ -556,4 +556,37 @@ class PersistenceAndSecurityTest {
             assertEquals(liveSchema, diskSchema, "minefriend-tools-schema.json must match McpToolSchemaRegistry");
         }
     }
+
+    @Test
+    void emitSignalValidatesTargetCapsAndExcludeCursor() {
+        JsonObject ok = new JsonObject();
+        ok.addProperty("target", "all");
+        ok.addProperty("kind", "brain_update");
+        ok.addProperty("text", "Finished sorting");
+        ok.addProperty("exclude_cursor", "brain");
+        JsonObject metaOk = new JsonObject();
+        metaOk.addProperty("count", 6);
+        ok.add("meta", metaOk);
+        JsonObject built = McpMemoryAndConnectionTools.validateAndBuildSignalData(ok);
+        assertEquals("all", built.get("target").getAsString());
+        assertEquals("brain", built.get("exclude_cursor").getAsString());
+
+        JsonObject badTarget = new JsonObject();
+        badTarget.addProperty("target", "evil_loop");
+        badTarget.addProperty("text", "hi");
+        assertThrows(IllegalArgumentException.class, () -> McpMemoryAndConnectionTools.validateAndBuildSignalData(badTarget));
+
+        JsonObject badText = new JsonObject();
+        badText.addProperty("target", "brain");
+        badText.addProperty("text", "x".repeat(1025));
+        assertThrows(IllegalArgumentException.class, () -> McpMemoryAndConnectionTools.validateAndBuildSignalData(badText));
+
+        JsonObject badMeta = new JsonObject();
+        badMeta.addProperty("target", "brain");
+        badMeta.addProperty("text", "hi");
+        JsonObject hugeMeta = new JsonObject();
+        hugeMeta.addProperty("blob", "z".repeat(4100));
+        badMeta.add("meta", hugeMeta);
+        assertThrows(IllegalArgumentException.class, () -> McpMemoryAndConnectionTools.validateAndBuildSignalData(badMeta));
+    }
 }

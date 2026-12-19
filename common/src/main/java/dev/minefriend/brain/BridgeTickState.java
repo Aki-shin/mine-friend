@@ -76,6 +76,8 @@ final class BridgeTickState {
 
     final ConcurrentHashMap<String, Long> blocksBrokenCounts = new ConcurrentHashMap<>();
     final ConcurrentHashMap<String, Long> blocksPlacedCounts = new ConcurrentHashMap<>();
+    final AtomicLong totalBlocksBroken = new AtomicLong(0L);
+    final AtomicLong totalBlocksPlaced = new AtomicLong(0L);
     final AtomicLong notablePlacementSeq = new AtomicLong(0);
     final ArrayDeque<BotHardwareBridge.PlacedNotableBlock> recentNotablePlacements = new ArrayDeque<>();
     volatile String lastOutcomeJson = "";
@@ -266,12 +268,14 @@ final class BridgeTickState {
     void recordBlockBroken(String id) {
         onBlockMutated.run();
         if (id == null || id.isBlank() || id.endsWith(":air") || "unloaded".equals(id)) return;
+        totalBlocksBroken.incrementAndGet();
         blocksBrokenCounts.merge(id, 1L, Long::sum);
     }
 
     void recordBlockPlaced(BlockState state, String id, BlockPos pos) {
         onBlockMutated.run();
         if (id == null || id.isBlank() || id.endsWith(":air") || "unloaded".equals(id)) return;
+        totalBlocksPlaced.incrementAndGet();
         blocksPlacedCounts.merge(id, 1L, Long::sum);
         if (pos != null && isNotablePlacedBlock(state, id)) {
             long seq = notablePlacementSeq.incrementAndGet();

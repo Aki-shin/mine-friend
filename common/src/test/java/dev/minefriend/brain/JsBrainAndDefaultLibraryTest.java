@@ -926,5 +926,61 @@ class JsBrainAndDefaultLibraryTest {
         List<GameEvent> afterFail = bus.waitForEventsBatch("brain", 50, Set.of("task_failed", "queue_completed"));
         assertEquals(1, afterFail.size());
         assertEquals("task_failed", afterFail.get(0).getType());
+        assertFalse(afterSecond.get(1).getData().has("outcome"), "queue_completed must omit duplicated outcome JSON");
+    }
+
+    @Test
+    void kernelPassiveFallbackFlagAndReflexTimeoutDoesNotAbortQueuedTask(@TempDir Path tmp) throws Exception {
+        MineFriendConfig cfg = MineFriendConfig.load(tmp.resolve("bot_passive_reflex"));
+        Path ws = cfg.getBaseDir();
+        DefaultBrainLibrary.ensureUnpacked(ws);
+        Files.createDirectories(ws.resolve("skills"));
+        Files.writeString(ws.resolve("skills/custom_fallback.js"),
+                "module.exports = { tick: function() { return 'RUNNING'; } };\n", StandardCharsets.UTF_8);
+        Files.writeString(ws.resolve("skills/slow_reflex.js"),
+                "module.exports = { tick: function() { while (true) {} } };\n", StandardCharsets.UTF_8);
+        Files.writeString(ws.resolve("skills/good_task.js"),
+                "module.exports = { tick: function() { return 'RUNNING'; } };\n", StandardCharsets.UTF_8);
+
+        EventBusQueue bus = new EventBusQueue();
+        AgentStateService state = new AgentStateService(ws);
+        WorldMapService map = new WorldMapService(ws);
+        JsBrainEngine engine = new JsBrainEngine(cfg, bus);
+        try {
+            BotHardwareBridge bridge = new BotHardwareBridge(null, null, state, bus, engine, map, null);
+
+            // 1. Custom fallback must be marked passive so stall watchdog never false-alarms
+            JsonObject fbParams = new JsonObject();
+            fbParams.addProperty("fallback", "skills/custom_fallback");
+            fbParams.addProperty("disableBodyReflexes", true);
+            engine.activateBehavior("behaviors/kernel", false, fbParams);
+            engine.tick(bridge);
+            assertEquals("skills/custom_fallback", engine.getActiveBranchName());
+            assertTrue(engine.isPassiveBranchActive(), "kernel params.fallback must be marked passive");
+
+            // 2. Reflex timeout strike 1 must NOT abort the active queued task
+            JsonObject task = new JsonObject();
+            task.addProperty("id", "keep_me");
+            task.addProperty("module", "skills/good_task");
+            task.addProperty("label", "Good Task");
+            JsonObject tParams = new JsonObject();
+            tParams.addProperty("stallTimeoutSec", 42);
+            task.add("params", tParams);
+            engine.enqueueTask(task, false);
+            assertEquals("keep_me", engine.getTaskQueueHeadId());
+            assertEquals(42, engine.getTaskQueueHeadStallTimeoutSec());
+
+            JsonObject refParams = new JsonObject();
+            com.google.gson.JsonArray reflexes = new com.google.gson.JsonArray();
+            reflexes.add("skills/slow_reflex");
+            refParams.add("reflexes", reflexes);
+            engine.setActiveParams(refParams);
+
+            engine.tick(bridge); // Strike 1 on slow_reflex
+            assertEquals(1, engine.getTaskQueueSize(), "Reflex timeout strike 1 must NOT abort queued task");
+            assertEquals("keep_me", engine.getTaskQueueHeadId());
+        } finally {
+            engine.shutdown();
+        }
     }
 }

@@ -27,11 +27,15 @@ public final class EventBusQueue {
     private static final int MAX_ACTIVITY_LOG = 80;
     private static final int MAX_CURSORS = 64;
     private static final long STALE_EVENT_TTL_MS = 180_000L;
+    private static final long CRITICAL_STALE_EVENT_TTL_MS = 600_000L;
     private static final DateTimeFormatter TIME_FMT = DateTimeFormatter.ofPattern("HH:mm:ss");
     private static final Set<String> CRITICAL_EVENT_TYPES = Set.of(
             "companion_died", "world_left", "chat_message", "voice_utterance", "self_goal_ready",
-            "auto_respawned", "queue_dropped", "task_stalled", "action_stalled", "internal_signal", "queue_completed"
+            "auto_respawned", "auto_respawn_halted", "queue_dropped", "task_failed", "task_stalled",
+            "action_stalled", "script_error", "internal_signal", "queue_completed"
     );
+
+    public record PendingEventSpec(String type, String summary, JsonObject data) {}
 
     private static final class CursorState {
         long defaultFloorSeq = 0L;
@@ -120,11 +124,7 @@ public final class EventBusQueue {
 
     public GameEvent publishAudio(String type, String summary, JsonObject data, String audioBase64, String audioMimeType) {
         long now = System.currentTimeMillis();
-        if ("voice_utterance".equals(type)
-                || "chat_message".equals(type)
-                || "world_joined".equals(type)
-                || "peer_speech".equals(type)
-                || "peer_message".equals(type)) {
+        if (isMeaningfulActivityEventType(type)) {
             this.lastMeaningfulActivityMs = now;
         }
         GameEvent event;
@@ -136,7 +136,7 @@ public final class EventBusQueue {
                 enforceAudioRamBoundLocked();
             }
             while (pendingEvents.size() >= MAX_PENDING_EVENTS) {
-                evictOneLocked();
+                evictOneLocked(now);
             }
             pendingEvents.addLast(new TimestampedEvent(event, now));
             eventArrived.signalAll();
@@ -146,13 +146,62 @@ public final class EventBusQueue {
         return event;
     }
 
-    private void evictOneLocked() {
+    public List<GameEvent> publishBatch(List<PendingEventSpec> specs) {
+        if (specs == null || specs.isEmpty()) {
+            return List.of();
+        }
+        long now = System.currentTimeMillis();
+        for (PendingEventSpec spec : specs) {
+            if (spec != null && isMeaningfulActivityEventType(spec.type())) {
+                this.lastMeaningfulActivityMs = now;
+                break;
+            }
+        }
+        List<GameEvent> published = new ArrayList<>(specs.size());
+        lock.lock();
+        try {
+            purgeStaleLocked(now);
+            for (PendingEventSpec spec : specs) {
+                if (spec == null) continue;
+                while (pendingEvents.size() >= MAX_PENDING_EVENTS) {
+                    evictOneLocked(now);
+                }
+                GameEvent event = new GameEvent(seq.incrementAndGet(), spec.type(), spec.summary(), spec.data(), null, null);
+                pendingEvents.addLast(new TimestampedEvent(event, now));
+                published.add(event);
+            }
+            if (!published.isEmpty()) {
+                eventArrived.signalAll();
+            }
+        } finally {
+            lock.unlock();
+        }
+        return published;
+    }
+
+    private static boolean isMeaningfulActivityEventType(String type) {
+        return "voice_utterance".equals(type)
+                || "chat_message".equals(type)
+                || "world_joined".equals(type)
+                || "peer_speech".equals(type)
+                || "peer_message".equals(type);
+    }
+
+    private void evictOneLocked(long nowMs) {
         if (pendingEvents.isEmpty()) return;
         TimestampedEvent victim = null;
         for (TimestampedEvent te : pendingEvents) {
             if (!CRITICAL_EVENT_TYPES.contains(te.event.getType())) {
                 victim = te;
                 break;
+            }
+        }
+        if (victim == null) {
+            for (TimestampedEvent te : pendingEvents) {
+                if (nowMs - te.createdAtMs > STALE_EVENT_TTL_MS) {
+                    victim = te;
+                    break;
+                }
             }
         }
         if (victim != null) {
@@ -396,7 +445,10 @@ public final class EventBusQueue {
         Iterator<TimestampedEvent> it = pendingEvents.iterator();
         while (it.hasNext()) {
             TimestampedEvent te = it.next();
-            if (nowMs - te.createdAtMs > STALE_EVENT_TTL_MS && !CRITICAL_EVENT_TYPES.contains(te.event.getType())) {
+            long age = nowMs - te.createdAtMs;
+            boolean critical = CRITICAL_EVENT_TYPES.contains(te.event.getType());
+            long ttl = critical ? CRITICAL_STALE_EVENT_TTL_MS : STALE_EVENT_TTL_MS;
+            if (age > ttl) {
                 it.remove();
                 droppedEventCount++;
             }

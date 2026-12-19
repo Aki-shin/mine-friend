@@ -23,6 +23,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 
 /**
  * Handles memory/world_map/signal mutations ({@code manage_memory}),
@@ -30,12 +31,58 @@ import java.util.Locale;
  * and MCP {@code resources/read}.
  */
 final class McpMemoryAndConnectionTools {
+    private static final Set<String> VALID_SIGNAL_TARGETS = Set.of("brain", "sensory", "coder", "all");
+    private static final int MAX_SIGNAL_KIND_LEN = 48;
+    private static final int MAX_SIGNAL_TEXT_LEN = 1024;
+    private static final int MAX_SIGNAL_META_BYTES = 4096;
+    private static final int MAX_EXCLUDE_CURSOR_LEN = 64;
+
     private final MineFriendRuntime runtime;
     private final McpAuthAndSessionGuard guard;
 
     McpMemoryAndConnectionTools(MineFriendRuntime runtime, McpAuthAndSessionGuard guard) {
         this.runtime = runtime;
         this.guard = guard;
+    }
+
+    static JsonObject validateAndBuildSignalData(JsonObject args) {
+        String target = McpAuthAndSessionGuard.strArg(args, "target", "all").trim().toLowerCase(Locale.ROOT);
+        if (target.isEmpty()) target = "all";
+        if (!VALID_SIGNAL_TARGETS.contains(target)) {
+            throw new IllegalArgumentException("Invalid target for action='emit_signal'. Allowed: brain, sensory, coder, all.");
+        }
+        String kind = McpAuthAndSessionGuard.strArg(args, "kind", "notice").trim();
+        if (kind.isEmpty()) kind = "notice";
+        if (kind.length() > MAX_SIGNAL_KIND_LEN) {
+            throw new IllegalArgumentException("kind exceeds max length (" + MAX_SIGNAL_KIND_LEN + " chars) for action='emit_signal'.");
+        }
+        String text = McpAuthAndSessionGuard.strArg(args, "text", "").trim();
+        if (text.isBlank()) {
+            throw new IllegalArgumentException("text is required for action='emit_signal'.");
+        }
+        if (text.length() > MAX_SIGNAL_TEXT_LEN) {
+            throw new IllegalArgumentException("text exceeds max length (" + MAX_SIGNAL_TEXT_LEN + " chars) for action='emit_signal'.");
+        }
+        JsonObject sigData = new JsonObject();
+        sigData.addProperty("target", target);
+        sigData.addProperty("kind", kind);
+        sigData.addProperty("text", text);
+        String excludeCursor = McpAuthAndSessionGuard.strArg(args, "exclude_cursor", "").trim();
+        if (!excludeCursor.isEmpty()) {
+            if (excludeCursor.length() > MAX_EXCLUDE_CURSOR_LEN) {
+                throw new IllegalArgumentException("exclude_cursor exceeds max length (" + MAX_EXCLUDE_CURSOR_LEN + " chars).");
+            }
+            sigData.addProperty("exclude_cursor", excludeCursor);
+        }
+        if (args.has("meta") && args.get("meta").isJsonObject()) {
+            JsonObject metaCopy = args.getAsJsonObject("meta").deepCopy();
+            int metaBytes = McpAuthAndSessionGuard.GSON.toJson(metaCopy).getBytes(StandardCharsets.UTF_8).length;
+            if (metaBytes > MAX_SIGNAL_META_BYTES) {
+                throw new IllegalArgumentException("meta exceeds max size (" + MAX_SIGNAL_META_BYTES + " bytes) for action='emit_signal'.");
+            }
+            sigData.add("meta", metaCopy);
+        }
+        return sigData;
     }
 
     JsonObject handleResourcesRead(String sessionId, JsonObject params) throws IOException {
@@ -158,18 +205,15 @@ final class McpMemoryAndConnectionTools {
             case "emit_signal" -> {
                 EventBusQueue eb = comp != null ? comp.getEventBus() : runtime.getEventBus();
                 if (eb == null) yield McpAuthAndSessionGuard.toolError("EventBusQueue is unavailable.");
-                String target = McpAuthAndSessionGuard.strArg(args, "target", "all").trim().toLowerCase(Locale.ROOT);
-                if (target.isEmpty()) target = "all";
-                String kind = McpAuthAndSessionGuard.strArg(args, "kind", "notice").trim();
-                String text = McpAuthAndSessionGuard.strArg(args, "text", "").trim();
-                if (text.isBlank()) yield McpAuthAndSessionGuard.toolError("text is required for action='emit_signal'.");
-                JsonObject sigData = new JsonObject();
-                sigData.addProperty("target", target);
-                sigData.addProperty("kind", kind);
-                sigData.addProperty("text", text);
-                if (args.has("meta") && args.get("meta").isJsonObject()) {
-                    sigData.add("meta", args.getAsJsonObject("meta").deepCopy());
+                JsonObject sigData;
+                try {
+                    sigData = validateAndBuildSignalData(args);
+                } catch (IllegalArgumentException e) {
+                    yield McpAuthAndSessionGuard.toolError(e.getMessage());
                 }
+                String target = sigData.get("target").getAsString();
+                String kind = sigData.get("kind").getAsString();
+                String text = sigData.get("text").getAsString();
                 var ev = eb.publish("internal_signal", "[" + target + "/" + kind + "] " + text, sigData);
                 JsonObject res = new JsonObject();
                 res.addProperty("ok", true);

@@ -38,8 +38,7 @@ module.exports = {
     var placeChanged = (lastSeenPlace !== "" && lastSeenPlace !== seenKey);
 
     var queueEmpty = !ctx.queue || typeof ctx.queue.size !== "function" || ctx.queue.size() === 0;
-    var intentActive = !!(wm.intention && wm.intention.status === "active");
-    var isIdle = isPassiveBranch(ctx.self.activeBranch) || (queueEmpty && !intentActive);
+    var isIdle = isPassiveBranch(ctx.self.activeBranch) && queueEmpty;
     var idleAge = Number(ctx.self.lastActivityAgeSec || 0);
 
     var f = ctx.friend || {};

@@ -5,7 +5,7 @@ var BACKOFF_SEC = [120, 300, 600];
 
 function isPassiveBranch(branch) {
   var b = String(branch || "idle");
-  return b === "idle" || b === "kernel/idle" || b === "idle_companion"
+  return b === "idle" || b === "kernel/idle" || b === "idle_companion" || b === "paused"
     || (b.length >= 5 && b.slice(-5) === "/idle")
     || (b.length >= 15 && b.slice(-15) === "/idle_companion");
 }
@@ -43,12 +43,11 @@ module.exports = {
     var friendActive = friendVisible && (fSpeedSq > 0.006);
 
     var queueEmpty = !ctx.queue || typeof ctx.queue.size !== "function" || ctx.queue.size() === 0;
-    var intentActive = !!(wm.intention && wm.intention.status === "active");
-    var isIdle = isPassiveBranch(ctx.self.activeBranch) || (queueEmpty && !intentActive);
+    var isIdle = isPassiveBranch(ctx.self.activeBranch) && queueEmpty;
     var idleAge = Number(ctx.self.lastActivityAgeSec || 0);
 
-    // Reset AFK backoff streak when the companion becomes active again or friend visibly moves/flies nearby.
-    if ((!isIdle && idleAge < 15) || friendActive) {
+    // Reset AFK backoff streak when the companion becomes active again, receives activity, or friend visibly moves nearby.
+    if (!isIdle || idleAge < 15 || friendActive) {
       if (afkStreak !== 0) {
         ctx.state.setScratch("lm_afk_streak", 0);
         afkStreak = 0;

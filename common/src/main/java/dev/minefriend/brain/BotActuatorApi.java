@@ -26,9 +26,11 @@ import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.phys.shapes.VoxelShape;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -195,16 +197,11 @@ public final class BotActuatorApi {
             return true;
         }
         Direction dir = BridgeTickState.parseDirection(face);
-        BlockHitResult losHit = level.clip(new ClipContext(
-                player.getEyePosition(), Vec3.atCenterOf(bp), ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, player));
-        if (losHit.getType() == HitResult.Type.BLOCK && !losHit.getBlockPos().equals(bp)) {
-            Vec3 faceTarget = Vec3.atCenterOf(bp).add(dir.getStepX() * 0.45, dir.getStepY() * 0.45, dir.getStepZ() * 0.45);
-            BlockHitResult faceHit = level.clip(new ClipContext(
-                    player.getEyePosition(), faceTarget, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, player));
-            if (faceHit.getType() == HitResult.Type.BLOCK && !faceHit.getBlockPos().equals(bp)) {
-                return false;
-            }
+        Direction matchedDir = findUnobstructedMineFace(level, player, bp, st, dir);
+        if (matchedDir == null) {
+            return false;
         }
+        dir = matchedDir;
         String targetBlockId = BridgeTickState.blockId(st.getBlock());
         state.minedBlockThisTick = true;
 
@@ -245,6 +242,69 @@ public final class BotActuatorApi {
             state.recordBlockBroken(targetBlockId);
         }
         return gone;
+    }
+
+    private static Direction findUnobstructedMineFace(
+            Level level,
+            Player player,
+            BlockPos bp,
+            BlockState st,
+            Direction requestedDir
+    ) {
+        Vec3 eye = player.getEyePosition();
+        VoxelShape colShape = st.getCollisionShape(level, bp);
+        boolean hasCollider = !colShape.isEmpty();
+        VoxelShape refShape = hasCollider ? colShape : st.getShape(level, bp);
+        AABB localBb = refShape.isEmpty() ? new AABB(0.25, 0.25, 0.25, 0.75, 0.75, 0.75) : refShape.bounds();
+        AABB worldBb = localBb.move(bp);
+        Vec3 center = worldBb.getCenter();
+        Vec3 toEye = eye.subtract(center);
+
+        List<Vec3> candPoints = new ArrayList<>(7);
+        List<Direction> candDirs = new ArrayList<>(7);
+        candPoints.add(center);
+        candDirs.add(requestedDir);
+        candPoints.add(insetFacePoint(worldBb, requestedDir));
+        candDirs.add(requestedDir);
+        for (Direction d : Direction.values()) {
+            if (d == requestedDir) continue;
+            double dot = toEye.x * d.getStepX() + toEye.y * d.getStepY() + toEye.z * d.getStepZ();
+            if (dot > -0.05) {
+                candPoints.add(insetFacePoint(worldBb, d));
+                candDirs.add(d);
+            }
+        }
+
+        for (int i = 0; i < candPoints.size(); i++) {
+            BlockHitResult hit = level.clip(new ClipContext(
+                    eye, candPoints.get(i), ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, player));
+            if (hasCollider) {
+                if (hit.getType() == HitResult.Type.BLOCK && hit.getBlockPos().equals(bp)) {
+                    return candDirs.get(i);
+                }
+            } else {
+                if (hit.getType() == HitResult.Type.MISS
+                        || (hit.getType() == HitResult.Type.BLOCK && hit.getBlockPos().equals(bp))) {
+                    return candDirs.get(i);
+                }
+            }
+        }
+        return null;
+    }
+
+    private static Vec3 insetFacePoint(AABB bb, Direction dir) {
+        double eps = Math.min(0.02, Math.min(bb.getXsize(), Math.min(bb.getYsize(), bb.getZsize())) * 0.25);
+        double cx = (bb.minX + bb.maxX) * 0.5;
+        double cy = (bb.minY + bb.maxY) * 0.5;
+        double cz = (bb.minZ + bb.maxZ) * 0.5;
+        return switch (dir) {
+            case DOWN -> new Vec3(cx, bb.minY + eps, cz);
+            case UP -> new Vec3(cx, bb.maxY - eps, cz);
+            case NORTH -> new Vec3(cx, cy, bb.minZ + eps);
+            case SOUTH -> new Vec3(cx, cy, bb.maxZ - eps);
+            case WEST -> new Vec3(bb.minX + eps, cy, cz);
+            case EAST -> new Vec3(bb.maxX - eps, cy, cz);
+        };
     }
 
     public void abortMine() {

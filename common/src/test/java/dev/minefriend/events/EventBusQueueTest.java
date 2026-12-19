@@ -366,4 +366,47 @@ class EventBusQueueTest {
         List<GameEvent> singleLoop = bus.waitForEventsBatch("default", 50, Set.of("internal_signal"));
         assertEquals(4, singleLoop.size());
     }
+
+    @Test
+    void criticalEventsExpireAfterCriticalTtlAndNewCriticalTypesAreProtected() throws Exception {
+        EventBusQueue bus = new EventBusQueue();
+        bus.publish("task_failed", "tf", new JsonObject());
+        bus.publish("auto_respawn_halted", "arh", new JsonObject());
+        bus.publish("script_error", "se", new JsonObject());
+        for (int i = 0; i < 300; i++) {
+            bus.publish("telemetry_noise", "n" + i, new JsonObject());
+        }
+        List<GameEvent> survived = bus.waitForEventsBatch("crit_new", 50, Set.of());
+        List<String> types = survived.stream().map(GameEvent::getType).toList();
+        assertTrue(types.contains("task_failed"));
+        assertTrue(types.contains("auto_respawn_halted"));
+        assertTrue(types.contains("script_error"));
+
+        // After 10+ minutes critical events expire instead of pinning the 256-slot buffer forever
+        bus.purgeStaleForTest(System.currentTimeMillis() + 601_000L);
+        assertTrue(bus.waitForEventsBatch("after_crit_ttl", 20, Set.of()).isEmpty());
+    }
+
+    @Test
+    void publishBatchAndExcludeCursorWorkAtomically() throws Exception {
+        EventBusQueue bus = new EventBusQueue();
+        JsonObject d1 = new JsonObject();
+        d1.addProperty("target", "all");
+        d1.addProperty("exclude_cursor", "sensory");
+        JsonObject d2 = new JsonObject();
+        d2.addProperty("k", "v");
+
+        List<GameEvent> batch = bus.publishBatch(List.of(
+                new EventBusQueue.PendingEventSpec("internal_signal", "broadcast", d1),
+                new EventBusQueue.PendingEventSpec("custom_ev", "second", d2)
+        ));
+        assertEquals(2, batch.size());
+
+        List<GameEvent> sensory = bus.waitForEventsBatch("sensory", 50, Set.of());
+        assertEquals(1, sensory.size());
+        assertEquals("custom_ev", sensory.get(0).getType());
+
+        List<GameEvent> brain = bus.waitForEventsBatch("brain", 50, Set.of());
+        assertEquals(2, brain.size());
+    }
 }
