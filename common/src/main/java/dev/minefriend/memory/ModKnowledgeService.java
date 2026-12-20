@@ -57,6 +57,7 @@ public final class ModKnowledgeService {
     private final Path parentDir;
     private final Path storeFile;
     private final LinkedHashMap<String, JsonObject> entries = new LinkedHashMap<>(64, 0.75f, true);
+    private final java.util.HashMap<String, String> searchBlobCache = new java.util.HashMap<>();
     private boolean dirty = false;
     private long lastSaveMs = 0L;
 
@@ -133,6 +134,7 @@ public final class ModKnowledgeService {
                 if (id.isEmpty()) continue;
                 JsonObject sanitized = sanitizeFullEntry(id, e.getValue().getAsJsonObject());
                 entries.put(id, sanitized);
+                searchBlobCache.put(id, buildSearchBlob(id, sanitized));
             }
             evictExcessLocked();
         } catch (Exception e) {
@@ -187,8 +189,9 @@ public final class ModKnowledgeService {
 
         enforceEntrySizeCap(merged);
         entries.put(id, merged);
+        searchBlobCache.put(id, buildSearchBlob(id, merged));
         evictExcessLocked();
-        markDirtyAndSave(false);
+        markDirtyAndSave(true);
         return merged.deepCopy();
     }
 
@@ -200,21 +203,28 @@ public final class ModKnowledgeService {
     }
 
     public synchronized JsonArray query(String rawQuery, String kindOrTag, int limit) {
+        return query(rawQuery, kindOrTag, limit, null);
+    }
+
+    public synchronized JsonArray query(String rawQuery, String kindOrTag, int limit, java.util.function.BooleanSupplier cancelCheck) {
         int effLimit = Math.max(1, Math.min(16, limit <= 0 ? 8 : limit));
         String q = rawQuery == null ? "" : rawQuery.trim().toLowerCase(Locale.ROOT);
         String filter = kindOrTag == null ? "" : kindOrTag.trim().toLowerCase(Locale.ROOT);
 
         record Scored(JsonObject entry, int score, long updatedMs) {}
         List<Scored> matches = new ArrayList<>();
+        String[] tokens = q.isEmpty() ? new String[0] : q.split("[\\s:;/_-]+");
 
         for (Map.Entry<String, JsonObject> e : entries.entrySet()) {
+            if (cancelCheck != null && cancelCheck.getAsBoolean()) {
+                break;
+            }
             JsonObject obj = e.getValue();
             String id = e.getKey();
             String kind = strOr(obj, "kind", "").toLowerCase(Locale.ROOT);
             String summary = strOr(obj, "summary", "").toLowerCase(Locale.ROOT);
             String conf = strOr(obj, "confidence", "observed");
-            long updatedMs = obj.has("updated_at_ms") && obj.get("updated_at_ms").isJsonPrimitive()
-                    ? obj.get("updated_at_ms").getAsLong() : 0L;
+            long updatedMs = longOr(obj, "updated_at_ms", 0L);
 
             if (!filter.isEmpty()) {
                 boolean filterHit = kind.equals(filter) || arrayContainsLower(obj.getAsJsonArray("tags"), filter);
@@ -236,9 +246,20 @@ public final class ModKnowledgeService {
                 if (summary.contains(q)) score += 40;
                 if (arrayContainsSubstrLower(obj.getAsJsonArray("tags"), q)) score += 50;
                 if (arrayContainsSubstrLower(obj.getAsJsonArray("caveats"), q)) score += 25;
-                if (score == 0 && obj.has("facts")) {
-                    String factsStr = COMPACT_GSON.toJson(obj.get("facts")).toLowerCase(Locale.ROOT);
-                    if (factsStr.contains(q)) score += 20;
+                String blob = searchBlobCache.get(id);
+                if (score == 0 && blob != null && blob.contains(q)) {
+                    score += 20;
+                }
+                if (score == 0 && tokens.length > 1 && blob != null) {
+                    int tokHits = 0;
+                    for (String tok : tokens) {
+                        if (tok.length() >= 2 && blob.contains(tok)) {
+                            tokHits++;
+                        }
+                    }
+                    if (tokHits > 0) {
+                        score += tokHits * 15;
+                    }
                 }
                 if (score == 0) continue;
             }
@@ -263,6 +284,7 @@ public final class ModKnowledgeService {
         String id = normalizeId(rawId);
         if (id.isEmpty()) return false;
         if (entries.remove(id) != null) {
+            searchBlobCache.remove(id);
             markDirtyAndSave(true);
             return true;
         }
@@ -319,6 +341,7 @@ public final class ModKnowledgeService {
                 JsonObject existing = entries.get(id);
                 if (existing == null) {
                     entries.put(id, incoming);
+                    searchBlobCache.put(id, buildSearchBlob(id, incoming));
                     imported++;
                     continue;
                 }
@@ -333,6 +356,7 @@ public final class ModKnowledgeService {
                 }
                 if (confidenceRank(inConf) >= confidenceRank(localConf) || overwriteVerified) {
                     entries.put(id, incoming);
+                    searchBlobCache.put(id, buildSearchBlob(id, incoming));
                     updated++;
                 }
             }
@@ -365,13 +389,18 @@ public final class ModKnowledgeService {
         return entries.size();
     }
 
-    public synchronized void flush() {
-        if (dirty) {
-            String serialized = serializeBoundedLocked();
-            try {
-                AtomicFileStore.writeUtf8Atomic(storeFile, serialized);
+    public void flush() {
+        String toWrite = null;
+        synchronized (this) {
+            if (dirty) {
+                toWrite = serializeBoundedLocked();
                 dirty = false;
                 lastSaveMs = System.currentTimeMillis();
+            }
+        }
+        if (toWrite != null) {
+            try {
+                AtomicFileStore.writeUtf8Atomic(storeFile, toWrite);
             } catch (IOException e) {
                 Constants.LOG.warn("Failed flushing mod_knowledge.json: {}", e.getMessage());
             }
@@ -417,8 +446,7 @@ public final class ModKnowledgeService {
         } else {
             o.addProperty("updated_by", "agent");
         }
-        long ts = raw.has("updated_at_ms") && raw.get("updated_at_ms").isJsonPrimitive()
-                ? raw.get("updated_at_ms").getAsLong() : System.currentTimeMillis();
+        long ts = longOr(raw, "updated_at_ms", System.currentTimeMillis());
         o.addProperty("updated_at_ms", Math.max(0L, ts));
         enforceEntrySizeCap(o);
         return o;
@@ -542,8 +570,9 @@ public final class ModKnowledgeService {
         while (entries.size() > MAX_ENTRIES) {
             Iterator<String> it = entries.keySet().iterator();
             if (!it.hasNext()) break;
-            it.next();
+            String evicted = it.next();
             it.remove();
+            searchBlobCache.remove(evicted);
         }
     }
 
@@ -554,12 +583,44 @@ public final class ModKnowledgeService {
         while (compact.getBytes(StandardCharsets.UTF_8).length > MAX_FILE_BYTES && !entries.isEmpty()) {
             Iterator<String> it = entries.keySet().iterator();
             if (!it.hasNext()) break;
-            it.next();
+            String evicted = it.next();
             it.remove();
+            searchBlobCache.remove(evicted);
             root = readAllJson();
             compact = COMPACT_GSON.toJson(root);
         }
-        return PRETTY_GSON.toJson(root);
+        String pretty = PRETTY_GSON.toJson(root);
+        return pretty.getBytes(StandardCharsets.UTF_8).length <= MAX_FILE_BYTES ? pretty : compact;
+    }
+
+    private static String buildSearchBlob(String id, JsonObject obj) {
+        StringBuilder sb = new StringBuilder(128);
+        sb.append(id).append(' ');
+        sb.append(strOr(obj, "kind", "")).append(' ');
+        sb.append(strOr(obj, "summary", "")).append(' ');
+        if (obj.has("tags") && obj.get("tags").isJsonArray()) {
+            sb.append(COMPACT_GSON.toJson(obj.get("tags"))).append(' ');
+        }
+        if (obj.has("caveats") && obj.get("caveats").isJsonArray()) {
+            sb.append(COMPACT_GSON.toJson(obj.get("caveats"))).append(' ');
+        }
+        if (obj.has("facts") && obj.get("facts").isJsonObject()) {
+            sb.append(COMPACT_GSON.toJson(obj.get("facts")));
+        }
+        return sb.toString().toLowerCase(Locale.ROOT);
+    }
+
+    private static long longOr(JsonObject obj, String key, long def) {
+        if (obj != null && obj.has(key) && obj.get(key).isJsonPrimitive()) {
+            JsonPrimitive p = obj.get(key).getAsJsonPrimitive();
+            if (p.isNumber()) {
+                try {
+                    return p.getAsLong();
+                } catch (NumberFormatException ignored) {
+                }
+            }
+        }
+        return def;
     }
 
     private void markDirtyAndSave(boolean immediateAsync) {

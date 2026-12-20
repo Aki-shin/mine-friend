@@ -34,7 +34,7 @@ import java.util.concurrent.ConcurrentHashMap;
 public final class DefaultBrainLibrary {
 
     public static final String MANIFEST_FILE = ".core_manifest.json";
-    public static final String MANIFEST_VERSION = "3.6.1";
+    public static final String MANIFEST_VERSION = "3.7.0";
     private static final Gson PRETTY_GSON = new GsonBuilder().setPrettyPrinting().create();
 
     public record ManifestState(
@@ -93,6 +93,15 @@ public final class DefaultBrainLibrary {
     }
 
     public static void ensureUnpacked(Path baseDir, String brainProfile, Path externalPacksRoot) {
+        ensureUnpacked(baseDir, brainProfile, externalPacksRoot, null);
+    }
+
+    public static void ensureUnpacked(
+            Path baseDir,
+            String brainProfile,
+            Path externalPacksRoot,
+            dev.minefriend.memory.ModKnowledgeService knowledgeOrNull
+    ) {
         try {
             ensureWorkspaceDirectories(baseDir);
 
@@ -136,7 +145,7 @@ public final class DefaultBrainLibrary {
                     continue;
                 }
                 try {
-                    SkillPackService.installPack(baseDir, packId, externalPacksRoot, false);
+                    SkillPackService.installPack(baseDir, packId, externalPacksRoot, false, knowledgeOrNull);
                 } catch (IllegalArgumentException packErr) {
                     Constants.LOG.warn("Unable to install/upgrade skill pack '{}': {}", packId, packErr.getMessage());
                 }

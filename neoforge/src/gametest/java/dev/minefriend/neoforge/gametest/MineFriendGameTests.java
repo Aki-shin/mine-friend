@@ -14,7 +14,9 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ClientInformation;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.network.CommonListenerCookie;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.item.ItemEntity;
@@ -24,6 +26,7 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.DoorBlock;
 import net.minecraft.world.level.block.FenceGateBlock;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.gametest.GameTestHolder;
@@ -213,6 +216,7 @@ public final class MineFriendGameTests {
             helper.fail("Interrupted during hostileNoticed test: " + e.getMessage());
         } finally {
             waiter.interrupt();
+            try { waiter.join(200L); } catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
             zombie.discard();
             removeTestBot(helper, tb);
         }
@@ -281,29 +285,51 @@ public final class MineFriendGameTests {
 
             BlockPos dirtAbs = helper.absolutePos(dirtRel);
             int estTicks = tb.bridge().sensors.estimateMineTicks(dirtAbs.getX(), dirtAbs.getY(), dirtAbs.getZ());
-            helper.assertTrue(estTicks > 0 && estTicks <= 20,
-                    "Expected realistic dirt+iron_shovel estimateMineTicks in [1..20], got: " + estTicks);
+            float dirtProgress = tb.bridge().sensors.getDestroyProgressPerTick(dirtAbs.getX(), dirtAbs.getY(), dirtAbs.getZ());
+            helper.assertTrue(dirtProgress > 0.0f && estTicks > 0 && estTicks <= 20,
+                    "Expected realistic dirt+iron_shovel estimateMineTicks in [1..20], got: " + estTicks + " (progress=" + dirtProgress + ")");
 
             boolean broken = false;
-            for (int tick = 0; tick < 30; tick++) {
+            int actualTicks = 0;
+            for (int tick = 1; tick <= 30; tick++) {
                 tb.bridge().beginServerTick(tb.player(), null);
                 tb.bridge().raw.mineBlockFace(dirtAbs.getX(), dirtAbs.getY(), dirtAbs.getZ(), "north");
                 if (helper.getLevel().getBlockState(dirtAbs).isAir()) {
                     broken = true;
+                    actualTicks = tick;
                     break;
                 }
             }
-            helper.assertTrue(broken, "Dirt block should physically break within 30 ticks with iron shovel");
+            helper.assertTrue(broken && Math.abs(actualTicks - estTicks) <= 1,
+                    "Dirt break ticks must match estimate within +/-1 (actual=" + actualTicks + ", est=" + estTicks + ")");
             helper.assertTrue(tb.bridge().getTotalBlocksBroken() >= 1L,
                     "totalBlocksBroken counter must increment after breaking dirt");
 
-            // Build 5x5 closed oak fence pen around (5, 2, 6) with oak fence gate at (5, 2, 4)
+            // Edge cases: bedrock (-1 / 0.0f) and instant-break torch (1 / 1.0f)
+            BlockPos bedrockRel = new BlockPos(6, 2, 4);
+            BlockPos torchRel = new BlockPos(4, 2, 4);
+            helper.setBlock(bedrockRel, Blocks.BEDROCK);
+            helper.setBlock(torchRel, Blocks.TORCH);
+            BlockPos bedrockAbs = helper.absolutePos(bedrockRel);
+            BlockPos torchAbs = helper.absolutePos(torchRel);
+            tb.bridge().beginServerTick(tb.player(), null);
+            helper.assertTrue(tb.bridge().sensors.estimateMineTicks(bedrockAbs.getX(), bedrockAbs.getY(), bedrockAbs.getZ()) == -1
+                            && tb.bridge().sensors.getDestroyProgressPerTick(bedrockAbs.getX(), bedrockAbs.getY(), bedrockAbs.getZ()) == 0.0f,
+                    "Bedrock must report estimateMineTicks==-1 and progress==0.0");
+            helper.assertTrue(tb.bridge().sensors.estimateMineTicks(torchAbs.getX(), torchAbs.getY(), torchAbs.getZ()) == 1
+                            && tb.bridge().sensors.getDestroyProgressPerTick(torchAbs.getX(), torchAbs.getY(), torchAbs.getZ()) == 1.0f,
+                    "Instant-break torch must report estimateMineTicks==1 and progress==1.0");
+            helper.setBlock(bedrockRel, Blocks.AIR);
+            helper.setBlock(torchRel, Blocks.AIR);
+
+            // Build 5x5 closed oak fence pen around (5, 2, 6) with oak fence gate at (5, 2, 4) + carpet inside
             for (int x = 3; x <= 7; x++) {
                 for (int z = 4; z <= 8; z++) {
                     boolean border = (x == 3 || x == 7 || z == 4 || z == 8);
                     helper.setBlock(new BlockPos(x, 2, z), border ? Blocks.OAK_FENCE : Blocks.AIR);
                 }
             }
+            helper.setBlock(new BlockPos(5, 2, 6), Blocks.WHITE_CARPET);
             BlockPos gateRel = new BlockPos(5, 2, 4);
             helper.setBlock(gateRel, Blocks.OAK_FENCE_GATE.defaultBlockState().setValue(FenceGateBlock.OPEN, false));
             BlockPos gateAbs = helper.absolutePos(gateRel);
@@ -315,10 +341,12 @@ public final class MineFriendGameTests {
             JsonObject sealedJson = JsonParser.parseString(
                     tb.bridge().sensors.checkEnclosureJson(centerAbs.getX(), centerAbs.getY(), centerAbs.getZ(), 3, 128, 1.0))
                     .getAsJsonObject();
-            helper.assertTrue(sealedJson.get("enclosed").getAsBoolean(),
-                    "Sealed fence pen with closed gate must report enclosed==true, got: " + sealedJson);
+            helper.assertTrue(sealedJson.get("enclosed").getAsBoolean() && sealedJson.get("visited_cells").getAsInt() >= 9,
+                    "Sealed carpeted fence pen with closed gate must report enclosed==true & visited>=9, got: " + sealedJson);
+            helper.assertTrue(sealedJson.getAsJsonArray("leak_blocks").isEmpty(),
+                    "Sealed pen must not report interior leak_blocks, got: " + sealedJson);
 
-            // Open gate -> must detect leak immediately
+            // Open fence gate -> must detect leak immediately
             helper.setBlock(gateRel, Blocks.OAK_FENCE_GATE.defaultBlockState().setValue(FenceGateBlock.OPEN, true));
             tb.bridge().beginServerTick(tb.player(), null);
             helper.assertTrue(tb.bridge().sensors.isBlockPassable(gateAbs.getX(), gateAbs.getY(), gateAbs.getZ()),
@@ -329,8 +357,85 @@ public final class MineFriendGameTests {
             helper.assertTrue(!leakedJson.get("enclosed").getAsBoolean() && leakedJson.get("escaped").getAsBoolean(),
                     "Fence pen with open gate must report enclosed==false & escaped==true, got: " + leakedJson);
 
+            // Open oak door (non-empty hinge VoxelShape!) -> must report passable & detect enclosure leak
+            helper.setBlock(gateRel, Blocks.OAK_DOOR.defaultBlockState().setValue(DoorBlock.OPEN, true));
+            tb.bridge().beginServerTick(tb.player(), null);
+            helper.assertTrue(tb.bridge().sensors.isBlockPassable(gateAbs.getX(), gateAbs.getY(), gateAbs.getZ()),
+                    "Open oak door must report isBlockPassable == true despite hinge VoxelShape");
+            JsonObject doorLeaked = JsonParser.parseString(
+                    tb.bridge().sensors.checkEnclosureJson(centerAbs.getX(), centerAbs.getY(), centerAbs.getZ(), 3, 128, 1.0))
+                    .getAsJsonObject();
+            helper.assertTrue(!doorLeaked.get("enclosed").getAsBoolean() && doorLeaked.get("escaped").getAsBoolean(),
+                    "Fence pen with open oak door must report enclosed==false & escaped==true, got: " + doorLeaked);
+
             helper.succeed();
         } finally {
+            removeTestBot(helper, tb);
+        }
+    }
+
+    @GameTest(template = "empty_11x11", timeoutTicks = 100)
+    public static void nearbyPlayersAndScanEntitiesEnforceLosAndHideSpectatorInvisible(GameTestHelper helper) {
+        fillStoneFloor(helper, 2, 8, 1, 2, 8);
+        fillWall(helper, 2, 8, 2, 5, 5, Blocks.STONE);
+
+        ServerLevel level = helper.getLevel();
+        MinecraftServer server = level.getServer();
+        TestBot tb = spawnTestBot(helper, 5.5, 2.0, 3.0);
+
+        String humanName = "GtHuman" + BOT_SEQ.getAndIncrement();
+        UUID humanUuid = UUID.nameUUIDFromBytes(("MineFriendGameTest:" + humanName).getBytes(StandardCharsets.UTF_8));
+        GameProfile humanProfile = new GameProfile(humanUuid, humanName);
+        ServerPlayer human = new ServerPlayer(server, level, humanProfile, ClientInformation.createDefault());
+        FakeClientConnection humanConn = new FakeClientConnection();
+        server.getPlayerList().placeNewPlayer(humanConn, human, CommonListenerCookie.createInitial(humanProfile, false));
+        Vec3 hPos = helper.absoluteVec(new Vec3(5.5, 2.0, 7.0));
+        human.teleportTo(level, hPos.x, hPos.y, hPos.z, 0.0f, 0.0f);
+        human.setGameMode(GameType.SURVIVAL);
+
+        try {
+            // 1. Behind solid wall -> MUST be hidden from getNearbyPlayers(), scanEntities(requireLos=false), and WorldSnapshotService
+            tb.bridge().beginServerTick(tb.player(), null);
+            helper.assertTrue(tb.bridge().sensors.getNearbyPlayers().length == 0,
+                    "Occluded human player must be hidden from getNearbyPlayers()");
+            helper.assertTrue(tb.bridge().sensors.scanEntities("player", 24.0, false, 8).length == 0,
+                    "Occluded non-friend human player must be hidden from scanEntities('player', ..., false)");
+            JsonObject snapOccluded = dev.minefriend.world.WorldSnapshotService.buildServerCompanionSnapshot(tb.player(), null, 24, 0);
+            helper.assertTrue(!snapOccluded.has("nearby_players") || snapOccluded.getAsJsonArray("nearby_players").isEmpty(),
+                    "Occluded human player must be hidden from snapshot.nearby_players");
+
+            // 2. Open LOS -> MUST appear in all three
+            fillWall(helper, 2, 8, 2, 5, 5, Blocks.AIR);
+            tb.bridge().beginServerTick(tb.player(), null);
+            BotHardwareBridge.PlayerView[] visPlayers = tb.bridge().sensors.getNearbyPlayers();
+            helper.assertTrue(visPlayers.length == 1 && humanName.equals(visPlayers[0].name),
+                    "Visible human player must appear in getNearbyPlayers()");
+            helper.assertTrue(tb.bridge().sensors.scanEntities("player", 24.0, false, 8).length == 1,
+                    "Visible human player must appear in scanEntities('player', ..., false)");
+            JsonObject snapVis = dev.minefriend.world.WorldSnapshotService.buildServerCompanionSnapshot(tb.player(), null, 24, 0);
+            helper.assertTrue(snapVis.has("nearby_players") && snapVis.getAsJsonArray("nearby_players").size() == 1,
+                    "Visible human player must appear in snapshot.nearby_players");
+
+            // 3. Spectator -> MUST be hidden from all three
+            human.setGameMode(GameType.SPECTATOR);
+            tb.bridge().beginServerTick(tb.player(), null);
+            helper.assertTrue(tb.bridge().sensors.getNearbyPlayers().length == 0,
+                    "Spectator player must be hidden from getNearbyPlayers()");
+            helper.assertTrue(tb.bridge().sensors.scanEntities("player", 24.0, false, 8).length == 0,
+                    "Spectator player must be hidden from scanEntities('player', ..., false)");
+
+            // 4. Invisible -> MUST be hidden from all three
+            human.setGameMode(GameType.SURVIVAL);
+            human.setInvisible(true);
+            tb.bridge().beginServerTick(tb.player(), null);
+            helper.assertTrue(tb.bridge().sensors.getNearbyPlayers().length == 0,
+                    "Invisible player must be hidden from getNearbyPlayers()");
+            helper.assertTrue(tb.bridge().sensors.scanEntities("player", 24.0, false, 8).length == 0,
+                    "Invisible player must be hidden from scanEntities('player', ..., false)");
+
+            helper.succeed();
+        } finally {
+            try { humanConn.markClosed(); server.getPlayerList().remove(human); } catch (Throwable ignored) {}
             removeTestBot(helper, tb);
         }
     }

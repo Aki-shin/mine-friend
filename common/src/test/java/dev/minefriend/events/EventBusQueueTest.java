@@ -300,11 +300,11 @@ class EventBusQueueTest {
         // Initialize cursor baseline
         assertTrue(bus.waitForEventsBatchDetailed("long_sleep", 5, Set.of("chat_message")).events().isEmpty());
 
-        // Advance time well past 180s TTL
-        bus.purgeStaleForTest(System.currentTimeMillis() + 300_000L);
+        // Advance time well past 360s TTL (sized above 300s max wait_for_event timeout)
+        bus.purgeStaleForTest(System.currentTimeMillis() + 370_000L);
 
         EventBusQueue.WaitBatchResult afterTtl = bus.waitForEventsBatchDetailed("long_sleep", 20, Set.of());
-        assertEquals(1, afterTtl.events().size(), "Critical companion_died must survive 180s TTL");
+        assertEquals(1, afterTtl.events().size(), "Critical companion_died must survive 360s TTL");
         assertEquals("companion_died", afterTtl.events().get(0).getType());
         assertEquals(1, afterTtl.droppedSinceLastWait(), "Non-critical stale note should increment dropped count");
 

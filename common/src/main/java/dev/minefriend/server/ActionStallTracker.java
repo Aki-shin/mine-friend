@@ -166,4 +166,8 @@ final class ActionStallTracker {
         this.baseUsingTicks = usingTicks;
         this.baseXpTotal = xpTotal;
     }
+
+    int getConsecutiveEmits() {
+        return consecutiveEmits;
+    }
 }

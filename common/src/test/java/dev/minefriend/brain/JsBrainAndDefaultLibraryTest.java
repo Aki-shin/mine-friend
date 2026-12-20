@@ -380,6 +380,7 @@ class JsBrainAndDefaultLibraryTest {
 
             // Simulate motor module creation and test all-folder after_skill resolution
             Files.writeString(ws.resolve("motor/navigator.js"), "module.exports = {};\n", StandardCharsets.UTF_8);
+            engine.buildLearnedSkillsCatalogJson();
             var skillPromoted = state.evaluateDeferredGoals(false,
                     new java.util.HashSet<>(engine.getAvailableSkillIdsSnapshot()) {{ add("skills/chop_tree"); }});
             assertEquals(2, skillPromoted.size());

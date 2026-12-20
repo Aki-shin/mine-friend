@@ -237,6 +237,7 @@ public final class BotHardwareBridge {
                 null
         );
         view.bindReadOnlyTarget(botPlayer, worldLevel, humanFriend, isServerMode);
+        view.tickState.modKnowledgeOverride = this.tickState.modKnowledgeOverride;
         view.nav.setExtraHazards(this.nav.getExtraHazards());
         return view;
     }

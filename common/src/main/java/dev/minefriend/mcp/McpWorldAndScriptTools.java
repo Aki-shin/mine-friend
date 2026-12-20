@@ -157,9 +157,12 @@ final class McpWorldAndScriptTools {
         boolean hasDiffChanges = diff != null && diff.has("has_changes") && diff.get("has_changes").getAsBoolean();
         boolean firstSnapshot = diff != null && diff.has("first_snapshot") && diff.get("first_snapshot").getAsBoolean();
         boolean snapUnavailable = diff != null && diff.has("snapshot_unavailable") && diff.get("snapshot_unavailable").getAsBoolean();
-        boolean hasMotion = diff != null && diff.has("motion");
+        boolean hasActiveTaskMotion = diff != null && diff.has("motion") && diff.get("motion").isJsonObject()
+                && diff.getAsJsonObject("motion").has("task_age_sec")
+                && diff.getAsJsonObject("motion").get("task_age_sec").isJsonPrimitive()
+                && diff.getAsJsonObject("motion").get("task_age_sec").getAsDouble() >= 0.05;
         boolean cheapIdleTimeout = !includeFull && batch.isEmpty() && !hasDiffChanges && actArr.isEmpty()
-                && !morePending && droppedSinceLastWait == 0 && !firstSnapshot && !snapUnavailable && !hasMotion;
+                && !morePending && droppedSinceLastWait == 0 && !firstSnapshot && !snapUnavailable && !hasActiveTaskMotion;
         if (cheapIdleTimeout) {
             JsonObject minimal = new JsonObject();
             if (comp != null) {
@@ -177,7 +180,7 @@ final class McpWorldAndScriptTools {
 
             if (includeFull) {
                 if (st != null) {
-                    JsonObject fullB = guard.buildEnrichedBottleneck(st, jb, 10);
+                    JsonObject fullB = guard.buildEnrichedBottleneck(st, jb, 10, extractActivePlayerNames(snap, batch));
                     payload.add("cognitive_bottleneck", fullB);
                     if (dt != null && jb != null) {
                         String sn = fullB.has("skill_names") ? fullB.get("skill_names").toString() : null;
@@ -195,7 +198,7 @@ final class McpWorldAndScriptTools {
                 payload.add("status_summary", buildCompactStatusSummary(snap, comp, st, jb));
             } else {
                 if (st != null) {
-                    payload.add("cognitive_bottleneck", buildCompactBottleneck(st, jb, snap, 6, dt, diffCursor));
+                    payload.add("cognitive_bottleneck", buildCompactBottleneck(st, jb, snap, batch, 6, dt, diffCursor));
                 }
                 payload.add("world_summary", buildCompactWorldSummary(snap, jb, dt, diffCursor));
             }
@@ -511,10 +514,34 @@ final class McpWorldAndScriptTools {
                 }
                 yield McpAuthAndSessionGuard.toolTextSuccess(actRes);
             }
-            case "pause" -> McpAuthAndSessionGuard.toolTextSuccess(
-                    comp != null ? comp.setBrainPaused(true, "mcp", "agent") : jb.setPaused(true));
-            case "resume" -> McpAuthAndSessionGuard.toolTextSuccess(
-                    comp != null ? comp.setBrainPaused(false, "mcp", "agent") : jb.setPaused(false));
+            case "pause" -> {
+                if (comp != null) {
+                    yield McpAuthAndSessionGuard.toolTextSuccess(comp.setBrainPaused(true, "mcp", "agent"));
+                }
+                boolean wasEnabled = jb.isBrainEnabled();
+                JsonObject pRes = jb.setPaused(true);
+                if (wasEnabled && runtime.getEventBus() != null) {
+                    JsonObject evData = new JsonObject();
+                    evData.addProperty("source", "mcp");
+                    evData.addProperty("actor", "agent");
+                    runtime.getEventBus().publish("brain_paused", "agent paused companion (mcp)", evData);
+                }
+                yield McpAuthAndSessionGuard.toolTextSuccess(pRes);
+            }
+            case "resume" -> {
+                if (comp != null) {
+                    yield McpAuthAndSessionGuard.toolTextSuccess(comp.setBrainPaused(false, "mcp", "agent"));
+                }
+                boolean wasEnabled = jb.isBrainEnabled();
+                JsonObject rRes = jb.setPaused(false);
+                if (!wasEnabled && runtime.getEventBus() != null) {
+                    JsonObject evData = new JsonObject();
+                    evData.addProperty("source", "mcp");
+                    evData.addProperty("actor", "agent");
+                    runtime.getEventBus().publish("brain_resumed", "agent resumed companion (mcp)", evData);
+                }
+                yield McpAuthAndSessionGuard.toolTextSuccess(rRes);
+            }
             default -> McpAuthAndSessionGuard.toolError("Unsupported activate_behavior action: " + action);
         };
     }
@@ -637,7 +664,7 @@ final class McpWorldAndScriptTools {
                     comp.markLearningSkill(!statusLabel.isEmpty() ? statusLabel : modArg, 8000L);
                 }
                 AtomicFileStore.writeUtf8Atomic(target, finalSrc);
-                jb.getSkillStatsService().onModuleSourceChanged(normMod, finalSrc);
+                jb.onModuleSourceWritten(normMod, finalSrc);
                 Path bak = target.resolveSibling(target.getFileName().toString() + ".bak");
                 jb.invalidateSkillCatalogCache();
                 JsonObject status = jb.reloadSingleOrValidateModule(normMod);
@@ -660,7 +687,7 @@ final class McpWorldAndScriptTools {
                     yield McpAuthAndSessionGuard.toolError("Backup validation failed (file NOT reverted): " + syntaxErr);
                 }
                 Files.copy(bak, target, StandardCopyOption.REPLACE_EXISTING);
-                jb.getSkillStatsService().onModuleSourceChanged(normMod, bakSource);
+                jb.onModuleSourceWritten(normMod, bakSource);
                 jb.invalidateSkillCatalogCache();
                 JsonObject status = jb.reloadSingleOrValidateModule(normMod);
                 status.addProperty("reverted", true);
@@ -706,6 +733,7 @@ final class McpWorldAndScriptTools {
                     targetCfg.setBrainProfile(packId);
                 }
                 packRes.addProperty("brain_profile", targetCfg.getBrainProfile());
+                jb.reconcileSkillStatsWithWorkspace();
                 packRes.add("brain", jb.rebuildRuntime());
                 yield McpAuthAndSessionGuard.toolTextSuccess(packRes);
             }
@@ -769,6 +797,7 @@ final class McpWorldAndScriptTools {
                     jb.getSkillStatsService().clearAll();
                 }
                 JsonObject resetRes = SkillPackService.resetToTabulaRasa(base, keepSkills);
+                jb.reconcileSkillStatsWithWorkspace();
                 MineFriendConfig targetCfg = comp != null ? comp.getConfig() : runtime.getConfig();
                 targetCfg.setActiveParamsJson("{}", false);
                 targetCfg.setBrainProfile(SkillPackService.PROFILE_TABULA_RASA);
@@ -993,8 +1022,8 @@ final class McpWorldAndScriptTools {
     }
 
     private JsonObject buildCompactBottleneck(AgentStateService st, JsBrainEngine jb, JsonObject snap,
-                                             int recentStmCount, StateDiffTracker dt, String diffCursor) {
-        JsonObject b = st.buildCognitiveBottleneckJson(recentStmCount, extractNearbyPlayerNames(snap));
+                                              List<GameEvent> batch, int recentStmCount, StateDiffTracker dt, String diffCursor) {
+        JsonObject b = st.buildCognitiveBottleneckJson(recentStmCount, extractActivePlayerNames(snap, batch));
         if (jb != null) {
             JsonArray names = new JsonArray();
             for (String id : McpAuthAndSessionGuard.extractLearnedSkillIds(jb)) {
@@ -1007,6 +1036,25 @@ final class McpWorldAndScriptTools {
             }
         }
         return b;
+    }
+
+    private static List<String> extractActivePlayerNames(JsonObject snap, List<GameEvent> batch) {
+        java.util.LinkedHashSet<String> names = new java.util.LinkedHashSet<>(extractNearbyPlayerNames(snap));
+        if (batch != null) {
+            for (GameEvent ev : batch) {
+                if (ev == null || ev.getData() == null) continue;
+                JsonObject d = ev.getData();
+                for (String key : new String[]{"sender", "speaker", "from"}) {
+                    if (d.has(key) && d.get(key).isJsonPrimitive()) {
+                        String n = d.get(key).getAsString().trim();
+                        if (!n.isEmpty() && !"unknown".equalsIgnoreCase(n)) {
+                            names.add(n);
+                        }
+                    }
+                }
+            }
+        }
+        return new ArrayList<>(names);
     }
 
     private static List<String> extractNearbyPlayerNames(JsonObject snap) {

@@ -162,6 +162,9 @@ public final class JsBrainEngine {
 
     private final JsSkillCatalogService skillCatalogService;
     private final SkillStatsService skillStatsService;
+    private final ConcurrentHashMap<String, String> moduleCodeHashes = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, Long> repeatedOutcomeThrottleMs = new ConcurrentHashMap<>();
+    private volatile long behaviorPausedAtMs = 0L;
 
     static boolean isAllowedSandboxClass(String rawName) {
         return JsSandboxRuntime.isAllowedSandboxClass(rawName);
@@ -180,6 +183,10 @@ public final class JsBrainEngine {
     }
 
     public JsBrainEngine(MineFriendConfig config, EventBusQueue eventBus) {
+        this(config, eventBus, null);
+    }
+
+    public JsBrainEngine(MineFriendConfig config, EventBusQueue eventBus, dev.minefriend.memory.ModKnowledgeService modKnowledgeOrNull) {
         this.config = config;
         this.eventBus = eventBus;
         this.workspaceDir = config.getBaseDir();
@@ -206,7 +213,7 @@ public final class JsBrainEngine {
         );
 
         Path externalPacksDir = resolveExternalPacksRoot(workspaceDir);
-        DefaultBrainLibrary.ensureUnpacked(workspaceDir, config.getBrainProfile(), externalPacksDir);
+        DefaultBrainLibrary.ensureUnpacked(workspaceDir, config.getBrainProfile(), externalPacksDir, modKnowledgeOrNull);
         if (this.activeBehaviorName == null || this.activeBehaviorName.isBlank()
                 || !Files.exists(workspaceDir.resolve(normalizeModuleId(this.activeBehaviorName) + ".js"))) {
             this.activeBehaviorName = Files.exists(workspaceDir.resolve("behaviors/kernel.js"))
@@ -249,20 +256,57 @@ public final class JsBrainEngine {
 
     public void recordSkillStall(String moduleOrBranch, String reason) {
         String modId = normalizeModuleId(moduleOrBranch);
-        if (taskQueue.size() > 0) {
-            JsonObject head = taskQueue.getHeadSummary();
-            if (head != null && head.has("module") && head.get("module").isJsonPrimitive()) {
-                modId = normalizeModuleId(head.get("module").getAsString());
+        // 1. Prefer moduleOrBranch itself if it resolves to an actual JS module (e.g. a stalled reflex).
+        boolean branchIsFile = isExistingWorkspaceModule(modId);
+        if (!branchIsFile) {
+            if (taskQueue.size() > 0) {
+                JsonObject head = taskQueue.getHeadSummary();
+                if (head != null && head.has("module") && head.get("module").isJsonPrimitive()) {
+                    modId = normalizeModuleId(head.get("module").getAsString());
+                }
+            } else if (activeBehaviorName != null && !activeBehaviorName.isBlank()
+                    && !"behaviors/kernel".equals(activeBehaviorName)) {
+                modId = normalizeModuleId(activeBehaviorName);
             }
         }
         if (modId.isEmpty() || "idle".equals(modId) || "kernel/idle".equals(modId) || "paused".equals(modId)) {
             return;
         }
-        Path p = workspaceDir.resolve(modId + ".js").normalize();
-        if (!p.startsWith(workspaceDir.normalize()) || !Files.isRegularFile(p)) {
+        if (!isExistingWorkspaceModule(modId)) {
             return;
         }
         recordSkillFailure(modId, "stall", reason);
+    }
+
+    private boolean isExistingWorkspaceModule(String modId) {
+        if (modId == null || modId.isEmpty()) return false;
+        Path p = workspaceDir.resolve(modId + ".js").normalize();
+        return p.startsWith(workspaceDir.normalize()) && Files.isRegularFile(p);
+    }
+
+    public void onModuleSourceWritten(String rawModId, String source) {
+        String id = normalizeModuleId(rawModId);
+        if (id.isEmpty()) return;
+        moduleCodeHashes.put(id, SkillStatsService.shortCodeHash(source));
+        skillStatsService.onModuleSourceChanged(id, source);
+    }
+
+    public void reconcileSkillStatsWithWorkspace() {
+        Path normRoot = workspaceDir.normalize();
+        for (String key : skillStatsService.getTrackedModuleKeys()) {
+            Path p = normRoot.resolve(key + ".js").normalize();
+            if (!p.startsWith(normRoot) || !Files.isRegularFile(p)) {
+                moduleCodeHashes.remove(key);
+                skillStatsService.removeModule(key);
+            } else {
+                try {
+                    String src = Files.readString(p, StandardCharsets.UTF_8);
+                    moduleCodeHashes.put(key, SkillStatsService.shortCodeHash(src));
+                    skillStatsService.onModuleSourceChanged(key, src);
+                } catch (IOException ignored) {
+                }
+            }
+        }
     }
 
     private void recordSkillSuccess(String rawModId, long durationMs) {
@@ -278,14 +322,8 @@ public final class JsBrainEngine {
     }
 
     private String computeModuleShortHash(String moduleId) {
-        try {
-            Path filePath = workspaceDir.resolve(moduleId + ".js").normalize();
-            if (filePath.startsWith(workspaceDir.normalize()) && Files.isRegularFile(filePath)) {
-                return SkillStatsService.shortCodeHash(Files.readString(filePath, StandardCharsets.UTF_8));
-            }
-        } catch (IOException ignored) {
-        }
-        return "";
+        // Zero disk I/O on the 20Hz server tick thread; populated on module load/write/reload.
+        return moduleCodeHashes.getOrDefault(moduleId, "");
     }
 
     public String getActiveBehaviorName() {
@@ -904,15 +942,33 @@ public final class JsBrainEngine {
     }
 
     public void onPause() {
+        long now = System.currentTimeMillis();
+        if (behaviorPausedAtMs == 0L) {
+            behaviorPausedAtMs = now;
+        }
         taskQueue.onPause();
     }
 
     public void onResume() {
+        long pausedAt = behaviorPausedAtMs;
+        if (pausedAt > 0L) {
+            long delta = Math.max(0L, System.currentTimeMillis() - pausedAt);
+            if (activeBehaviorStartedAtMs > 0L) {
+                activeBehaviorStartedAtMs += delta;
+            }
+            behaviorPausedAtMs = 0L;
+        }
         taskQueue.onResume();
     }
 
     public JsonObject setPaused(boolean paused) {
+        boolean prevEnabled = config.isBrainEnabled();
         config.setBrainEnabled(!paused);
+        if (prevEnabled && paused) {
+            onPause();
+        } else if (!prevEnabled && !paused) {
+            onResume();
+        }
         JsonObject res = new JsonObject();
         res.addProperty("ok", true);
         res.addProperty("brain_enabled", config.isBrainEnabled());
@@ -994,7 +1050,8 @@ public final class JsBrainEngine {
                 && !"paused".equals(branch)
                 && !branch.endsWith("/idle")
                 && !branch.endsWith("/idle_companion")) {
-            return Math.max(0.0, (System.currentTimeMillis() - behStarted) / 1000.0);
+            long ref = behaviorPausedAtMs > 0L ? behaviorPausedAtMs : System.currentTimeMillis();
+            return Math.max(0.0, (ref - behStarted) / 1000.0);
         }
         return 0.0;
     }
@@ -1076,6 +1133,8 @@ public final class JsBrainEngine {
         }
 
         moduleMtimes.put(id, mtime);
+        moduleCodeHashes.put(id, SkillStatsService.shortCodeHash(source));
+        skillStatsService.onModuleSourceChanged(id, source);
         invalidateSkillCatalogCache();
         if (id.startsWith("queries/")) {
             JsonObject res = getStatusJson();
@@ -1103,7 +1162,10 @@ public final class JsBrainEngine {
                 Set<String> toInvalidate = collectTransitiveDependents(rt, id);
                 boolean depNeedsFullRebuild = false;
                 for (String dep : toInvalidate) {
-                    if (dep.equals(this.activeBehaviorName) || "cognition/pipeline".equals(dep)) {
+                    if (dep.equals(this.activeBehaviorName)
+                            || "cognition/pipeline".equals(dep)
+                            || dep.startsWith("motor/")
+                            || "behaviors/common_survival".equals(dep)) {
                         depNeedsFullRebuild = true;
                         break;
                     }
@@ -1317,6 +1379,37 @@ public final class JsBrainEngine {
                     return true;
                 }
             });
+            ScriptableObject.putProperty(scopeRef, "__recordSkillOutcome", new BaseFunction() {
+                @Override
+                public Object call(Context innerCx, Scriptable scope, Scriptable thisObj, Object[] args) {
+                    if (args.length < 2 || args[0] == null || args[1] == null) return false;
+                    String mod = normalizeModuleId(Context.toString(args[0]));
+                    String outcome = Context.toString(args[1]).trim().toLowerCase(Locale.ROOT);
+                    String reason = (args.length >= 3 && args[2] != null) ? Context.toString(args[2]) : "";
+                    long durMs = 0L;
+                    if (args.length >= 4 && args[3] != null) {
+                        double d = Context.toNumber(args[3]);
+                        if (Double.isFinite(d) && d > 0.0) durMs = Math.round(d);
+                    }
+                    if (mod.isEmpty()) return false;
+                    long now = System.currentTimeMillis();
+                    String tKey = mod + "|" + outcome;
+                    Long lastAt = repeatedOutcomeThrottleMs.get(tKey);
+                    if (lastAt != null && (now - lastAt) < 5_000L) {
+                        return false;
+                    }
+                    if (repeatedOutcomeThrottleMs.size() > 128) {
+                        repeatedOutcomeThrottleMs.clear();
+                    }
+                    repeatedOutcomeThrottleMs.put(tKey, now);
+                    if ("ok".equals(outcome) || "success".equals(outcome)) {
+                        recordSkillSuccess(mod, durMs);
+                    } else if ("code".equals(outcome) || "timeout".equals(outcome) || "stall".equals(outcome) || "env".equals(outcome)) {
+                        recordSkillFailure(mod, outcome, reason);
+                    }
+                    return true;
+                }
+            });
         }
     }
 
@@ -1459,12 +1552,12 @@ public final class JsBrainEngine {
 
     public JsonArray buildQueriesCatalogJson() {
         JsonArray catalog = new JsonArray();
-        Path dir = workspaceDir.resolve("queries");
+        Path dir = workspaceDir.resolve("queries").normalize();
         if (!Files.isDirectory(dir)) return catalog;
-        try (Stream<Path> s = Files.list(dir)) {
-            for (Path p : s.filter(f -> f.getFileName().toString().endsWith(".js")).sorted().toList()) {
-                String fname = p.getFileName().toString();
-                String baseName = fname.substring(0, fname.length() - 3);
+        try (Stream<Path> s = Files.walk(dir, 3)) {
+            for (Path p : s.filter(f -> Files.isRegularFile(f) && f.getFileName().toString().endsWith(".js")).sorted().limit(256).toList()) {
+                String relInFolder = dir.relativize(p).toString().replace('\\', '/');
+                String relNoExt = relInFolder.substring(0, relInFolder.length() - 3);
                 String summary = "";
                 String paramsHint = "";
                 try (var reader = Files.newBufferedReader(p, StandardCharsets.UTF_8)) {
@@ -1488,7 +1581,7 @@ public final class JsBrainEngine {
                 } catch (IOException ignored) {
                 }
                 JsonObject entry = new JsonObject();
-                entry.addProperty("module", "queries/" + baseName);
+                entry.addProperty("module", "queries/" + relNoExt);
                 if (!summary.isEmpty()) entry.addProperty("summary", summary);
                 if (!paramsHint.isEmpty()) entry.addProperty("params", paramsHint);
                 catalog.add(entry);
@@ -1678,6 +1771,7 @@ public final class JsBrainEngine {
             String source;
             try {
                 source = Files.readString(filePath, StandardCharsets.UTF_8);
+                moduleCodeHashes.put(id, SkillStatsService.shortCodeHash(source));
             } catch (IOException e) {
                 throw Context.reportRuntimeError("Failed reading " + filePath + ": " + e.getMessage());
             }
@@ -1741,6 +1835,7 @@ public final class JsBrainEngine {
             String source;
             try {
                 source = Files.readString(filePath, StandardCharsets.UTF_8);
+                moduleCodeHashes.put(id, SkillStatsService.shortCodeHash(source));
             } catch (IOException e) {
                 throw Context.reportRuntimeError("Failed reading " + filePath + ": " + e.getMessage());
             }

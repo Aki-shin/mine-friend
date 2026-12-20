@@ -54,7 +54,7 @@ public final class WorldSnapshotService {
         double bestDistSq = Double.MAX_VALUE;
 
         for (Player p : level.players()) {
-            if (p == self || p.getUUID().equals(self.getUUID()) || p.isSpectator() || p instanceof CompanionServerPlayer) {
+            if (p == self || p.getUUID().equals(self.getUUID()) || !PerceptionPolicy.isRealHumanPlayerInLevel(p)) {
                 continue;
             }
             String name = p.getGameProfile().getName();
@@ -250,6 +250,7 @@ public final class WorldSnapshotService {
         int droppedItemsTotal = 0;
         for (Entity e : entities) {
             if (friend != null && e == friend) continue;
+            if (PerceptionPolicy.isFakePlayerClass(e.getClass())) continue;
             if (e instanceof Player otherPlayer && PerceptionPolicy.isRealHumanPlayerInLevel(otherPlayer)) {
                 if (nearbyPlayers.size() < 8
                         && player.distanceToSqr(otherPlayer) <= nearbyPlayerMaxDistSq

@@ -399,17 +399,7 @@ final class McpAuthAndSessionGuard {
     }
 
     static Set<String> extractLearnedSkillIds(JsBrainEngine jb) {
-        Set<String> ids = new LinkedHashSet<>();
-        if (jb == null) return ids;
-        JsonArray catalog = jb.buildLearnedSkillsCatalogJson();
-        for (JsonElement el : catalog) {
-            if (!el.isJsonObject()) continue;
-            JsonObject obj = el.getAsJsonObject();
-            if (obj.has("module") && obj.get("module").isJsonPrimitive()) {
-                ids.add(obj.get("module").getAsString());
-            }
-        }
-        return ids;
+        return jb != null ? jb.getAvailableSkillIdsSnapshot() : Set.of();
     }
 
     static JsonObject toolTextSuccess(JsonObject data) {

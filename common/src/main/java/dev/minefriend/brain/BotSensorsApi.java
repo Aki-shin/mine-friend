@@ -240,12 +240,17 @@ public final class BotSensorsApi {
     public boolean isBlockPassable(int x, int y, int z) {
         if (!vision.canSenseBlockAt(x, y, z)) return false;
         BlockPos bp = new BlockPos(x, y, z);
-        return state.level.getBlockState(bp).getCollisionShape(state.level, bp).isEmpty();
+        BlockState st = state.level.getBlockState(bp);
+        if (st.hasProperty(BlockStateProperties.OPEN) && st.getValue(BlockStateProperties.OPEN)) {
+            return true;
+        }
+        return st.getCollisionShape(state.level, bp).isEmpty();
     }
 
     /**
      * Exact server/client destroy progress per 20Hz tick for the companion's current main-hand tool,
-     * enchantments, effects, and water/air state. Returns 1.0 for air, 0.0 for occluded/unloaded/unbreakable.
+     * enchantments, effects, and water/air state. Returns 1.0 for air or instant-break zero-hardness blocks,
+     * 0.0 for occluded/unloaded/unbreakable.
      */
     public float getDestroyProgressPerTick(int x, int y, int z) {
         if (state.level == null || state.player == null || !vision.canSenseBlockAt(x, y, z)) {
@@ -255,12 +260,13 @@ public final class BotSensorsApi {
         BlockState st = state.level.getBlockState(bp);
         if (st.isAir()) return 1.0f;
         float delta = st.getDestroyProgress(state.player, state.level, bp);
+        if (Float.isInfinite(delta) && delta > 0.0f) return 1.0f;
         return Float.isFinite(delta) && delta > 0.0f ? delta : 0.0f;
     }
 
     /**
      * Estimated 20Hz ticks to break (x, y, z) with the current main-hand tool and physics state.
-     * Returns 0 for air, -1 for occluded/unloaded/unbreakable.
+     * Returns 0 for air, 1 for instant-break zero-hardness blocks, -1 for occluded/unloaded/unbreakable.
      */
     public int estimateMineTicks(int x, int y, int z) {
         if (state.level == null || state.player == null || !vision.canSenseBlockAt(x, y, z)) {
@@ -270,6 +276,7 @@ public final class BotSensorsApi {
         BlockState st = state.level.getBlockState(bp);
         if (st.isAir()) return 0;
         float delta = st.getDestroyProgress(state.player, state.level, bp);
+        if (Float.isInfinite(delta) && delta > 0.0f) return 1;
         if (!Float.isFinite(delta) || delta <= 0.0f) return -1;
         return Math.max(1, (int) Math.ceil(1.0 / delta));
     }
@@ -293,7 +300,9 @@ public final class BotSensorsApi {
         int cap = Math.max(16, Math.min(1024, maxCells));
         double entH = Double.isFinite(entityHeight) ? Math.max(0.4, Math.min(2.5, entityHeight)) : 1.0;
         int clearanceBlocks = Math.max(1, (int) Math.ceil(entH - 1e-6));
-        long deadlineNs = System.nanoTime() + 3_000_000L;
+        long remBudget = JsSandboxRuntime.getRemainingBudgetNs();
+        long localBudgetNs = remBudget > 0L ? Math.min(3_000_000L, remBudget) : 3_000_000L;
+        long deadlineNs = System.nanoTime() + localBudgetNs;
 
         ArrayDeque<long[]> q = new ArrayDeque<>();
         HashSet<Long> visited = new HashSet<>();
@@ -328,6 +337,19 @@ public final class BotSensorsApi {
                 int nz = cz + d.getStepZ();
                 int cheb = Math.max(Math.abs(nx - startX), Math.abs(nz - startZ));
 
+                if (!vision.canSenseBlockAt(nx, cy, nz)) {
+                    escaped = true;
+                    if (leakCells.size() < 8) {
+                        JsonArray lc = new JsonArray();
+                        lc.add(nx);
+                        lc.add(cy);
+                        lc.add(nz);
+                        leakCells.add(lc);
+                    }
+                    continue;
+                }
+
+                boolean foundFloorStep = false;
                 for (int dy = -1; dy <= 1; dy++) {
                     int ny = cy + dy;
                     if (!vision.canSenseBlockAt(nx, ny, nz)) continue;
@@ -339,6 +361,7 @@ public final class BotSensorsApi {
                     if (!hasVerticalClearance(nx, ny, nz, clearanceBlocks)) continue;
                     if (dy == 1 && !hasVerticalClearance(cx, cy + 1, cz, clearanceBlocks)) continue;
 
+                    foundFloorStep = true;
                     long nKey = BlockPos.asLong(nx, ny, nz);
                     if (cheb > rad) {
                         escaped = true;
@@ -360,6 +383,21 @@ public final class BotSensorsApi {
                     }
                     q.addLast(new long[]{nx, ny, nz});
                 }
+                if (!foundFloorStep
+                        && hasVerticalClearance(nx, cy, nz, clearanceBlocks)
+                        && getFloorCollisionTop(nx, cy - 1, nz) <= 0.0
+                        && getFloorCollisionTop(nx, cy - 2, nz) <= 0.0) {
+                    // Open drop-off / cliff (>= 2 blocks) counts as a leak/escape
+                    escaped = true;
+                    if (leakCells.size() < 8) {
+                        JsonArray lc = new JsonArray();
+                        lc.add(nx);
+                        lc.add(cy);
+                        lc.add(nz);
+                        leakCells.add(lc);
+                    }
+                    recordLeakBlockIfNonAir(leakBlocks, nx, cy, nz);
+                }
                 if (visited.size() >= cap) break;
             }
             if (visited.size() >= cap) break;
@@ -379,8 +417,10 @@ public final class BotSensorsApi {
         out.add("bounds", bounds);
         out.add("leak_cells", leakCells);
         JsonArray lbArr = new JsonArray();
-        for (JsonObject lb : leakBlocks.values()) {
-            lbArr.add(lb);
+        if (escaped || timedOut) {
+            for (JsonObject lb : leakBlocks.values()) {
+                lbArr.add(lb);
+            }
         }
         out.add("leak_blocks", lbArr);
         return BridgeTickState.COMPACT_GSON.toJson(out);
@@ -398,7 +438,15 @@ public final class BotSensorsApi {
         for (int i = 0; i < blocks; i++) {
             BlockPos bp = new BlockPos(x, y + i, z);
             if (state.level == null || !state.level.isLoaded(bp)) return false;
-            if (!state.level.getBlockState(bp).getCollisionShape(state.level, bp).isEmpty()) {
+            BlockState st = state.level.getBlockState(bp);
+            if (st.hasProperty(BlockStateProperties.OPEN) && st.getValue(BlockStateProperties.OPEN)) {
+                continue;
+            }
+            VoxelShape shape = st.getCollisionShape(state.level, bp);
+            if (!shape.isEmpty()) {
+                if (i == 0 && shape.max(Direction.Axis.Y) <= 0.125) {
+                    continue;
+                }
                 return false;
             }
         }
@@ -1067,6 +1115,10 @@ public final class BotSensorsApi {
         return json;
     }
 
+    public BotHardwareBridge.PlayerView[] getNearbyPlayers() {
+        return getNearbyPlayers(32.0);
+    }
+
     public BotHardwareBridge.PlayerView[] getNearbyPlayers(double maxDist) {
         if (state.level == null || state.player == null) {
             return new BotHardwareBridge.PlayerView[0];
@@ -1086,8 +1138,9 @@ public final class BotSensorsApi {
         candidates.sort(java.util.Comparator.comparingDouble(state.player::distanceToSqr));
 
         List<BotHardwareBridge.PlayerView> out = new ArrayList<>(Math.min(8, candidates.size()));
+        int checked = 0;
         for (net.minecraft.world.entity.player.Player p : candidates) {
-            if (out.size() >= 8) break;
+            if (out.size() >= 8 || ++checked > 16) break;
             if (!dev.minefriend.world.PerceptionPolicy.hasVisualEntityLos(state.level, state.player, p)) {
                 continue;
             }

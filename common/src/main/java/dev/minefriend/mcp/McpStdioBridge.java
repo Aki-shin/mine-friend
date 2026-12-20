@@ -138,6 +138,8 @@ public final class McpStdioBridge {
             currentSid = reinitSession(client, uri, sessionIdRef, currentSid, reinitLock, authToken);
             try {
                 resp = sendRpcPost(client, uri, trimmedJsonLine, currentSid, authToken);
+            } catch (java.net.http.HttpTimeoutException timeoutEx) {
+                throw timeoutEx;
             } catch (Exception ex) {
                 if (currentSid != null && !currentSid.isEmpty()) {
                     sessionIdRef.compareAndSet(currentSid, "");
@@ -276,7 +278,7 @@ public final class McpStdioBridge {
             sessionIdRef.compareAndSet(staleSid, "");
             String initBody = "{\"jsonrpc\":\"2.0\",\"id\":\"__bridge_reinit__\",\"method\":\"initialize\","
                     + "\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},"
-                    + "\"clientInfo\":{\"name\":\"minefriend-stdio-bridge\",\"version\":\"3.6.1\"}}}";
+                    + "\"clientInfo\":{\"name\":\"minefriend-stdio-bridge\",\"version\":\"3.7.0\"}}}";
             HttpResponse<String> initResp = sendRpcPost(client, uri, initBody, "", authToken);
             if (initResp.statusCode() < 400) {
                 String newSid = initResp.headers().firstValue("Mcp-Session-Id").orElse("").trim();
@@ -305,8 +307,8 @@ public final class McpStdioBridge {
                 yield "{\"jsonrpc\":\"2.0\",\"id\":" + rawId + ",\"result\":{" +
                         "\"protocolVersion\":\"" + jsonEscape(proto) + "\"," +
                         "\"capabilities\":{\"tools\":{\"listChanged\":true},\"resources\":{},\"prompts\":{}}," +
-                        "\"serverInfo\":{\"name\":\"mine-friend\",\"version\":\"3.6.1\"}," +
-                        "\"instructions\":\"MineFriend v3.6.1 multi-companion MCP platform for Minecraft 1.21.1.\"}}";
+                        "\"serverInfo\":{\"name\":\"mine-friend\",\"version\":\"3.7.0\"}," +
+                        "\"instructions\":\"MineFriend v3.7.0 multi-companion MCP platform for Minecraft 1.21.1.\"}}";
             }
             case "ping" -> "{\"jsonrpc\":\"2.0\",\"id\":" + rawId + ",\"result\":{}}";
             case "tools/list" -> "{\"jsonrpc\":\"2.0\",\"id\":" + rawId + ",\"result\":" + offlineToolsJson + "}";

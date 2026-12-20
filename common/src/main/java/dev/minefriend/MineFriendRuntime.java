@@ -160,12 +160,13 @@ public final class MineFriendRuntime {
         if (!isStandaloneRootAllowed()) return;
         if (this.agentState == null) {
             this.agentState = new AgentStateService(config.getBaseDir());
+            this.agentState.setPrimaryFriendName(config.getFriendUsername());
         }
         if (this.worldMap == null) {
             this.worldMap = new WorldMapService(config.getBaseDir());
         }
         if (this.jsBrain == null) {
-            this.jsBrain = new JsBrainEngine(config, eventBus);
+            this.jsBrain = new JsBrainEngine(config, eventBus, getModKnowledge());
             this.jsBrain.setAgentStateService(this.agentState);
         }
     }

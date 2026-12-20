@@ -67,6 +67,7 @@ public final class StateDiffTracker {
         final boolean friendFallFlying;
         final boolean friendSleeping;
         final String friendVehicle;
+        final boolean hasFriendAlive;
         final boolean friendAlive;
         final boolean isRaining;
         final boolean isThundering;
@@ -122,6 +123,7 @@ public final class StateDiffTracker {
                 boolean friendFallFlying,
                 boolean friendSleeping,
                 String friendVehicle,
+                boolean hasFriendAlive,
                 boolean friendAlive,
                 boolean isRaining,
                 boolean isThundering,
@@ -176,6 +178,7 @@ public final class StateDiffTracker {
             this.friendFallFlying = friendFallFlying;
             this.friendSleeping = friendSleeping;
             this.friendVehicle = friendVehicle;
+            this.hasFriendAlive = hasFriendAlive;
             this.friendAlive = friendAlive;
             this.isRaining = isRaining;
             this.isThundering = isThundering;
@@ -195,7 +198,7 @@ public final class StateDiffTracker {
                     newMaxSeq, nearbyDropStacks, nearbyDropItems,
                     totalPathDistance, jumpEvents, waterTicks, airTicks,
                     hasIsNight, isNight, mainHand, mainHandDurability, underWater, airSupply, blockLight, skyLight, hostilesCount, brainEnabled,
-                    hasVisibleFriend, friendName, friendFlying, friendFallFlying, friendSleeping, friendVehicle, friendAlive,
+                    hasVisibleFriend, friendName, friendFlying, friendFallFlying, friendSleeping, friendVehicle, hasFriendAlive, friendAlive,
                     isRaining, isThundering, onFire, inLava, sleeping, externalContainerOpen, activeEffectsSig, friendPresent, nearbyPlayersCount
             );
         }
@@ -537,6 +540,7 @@ public final class StateDiffTracker {
             hasChanges = true;
         }
         if (prev.friendPresent && cur.friendPresent && Objects.equals(prev.friendName, cur.friendName)
+                && prev.hasFriendAlive && cur.hasFriendAlive
                 && prev.friendAlive != cur.friendAlive) {
             out.addProperty("friend_alive_changed", cur.friendAlive);
             hasChanges = true;
@@ -737,6 +741,7 @@ public final class StateDiffTracker {
                     prevFallback.friendFallFlying,
                     prevFallback.friendSleeping,
                     prevFallback.friendVehicle,
+                    prevFallback.hasFriendAlive,
                     prevFallback.friendAlive,
                     prevFallback.isRaining,
                     prevFallback.isThundering,
@@ -804,7 +809,17 @@ public final class StateDiffTracker {
             if (self.has("active_effects") && self.get("active_effects").isJsonArray()) {
                 Set<String> sortedEff = new TreeSet<>();
                 for (JsonElement el : self.getAsJsonArray("active_effects")) {
-                    if (el.isJsonPrimitive()) sortedEff.add(el.getAsString());
+                    if (el == null || el.isJsonNull()) continue;
+                    if (el.isJsonObject()) {
+                        JsonObject eo = el.getAsJsonObject();
+                        String effId = strOr(eo, "id", "");
+                        if (!effId.isEmpty()) {
+                            int amp = intOr(eo, "amplifier", 0);
+                            sortedEff.add(amp > 0 ? (effId + ":" + amp) : effId);
+                        }
+                    } else if (el.isJsonPrimitive()) {
+                        sortedEff.add(el.getAsString());
+                    }
                 }
                 activeEffectsSig = String.join(",", sortedEff);
             }
@@ -825,6 +840,7 @@ public final class StateDiffTracker {
         boolean friendFallFlying = false;
         boolean friendSleeping = false;
         String friendVehicle = "";
+        boolean hasFriendAlive = false;
         boolean friendAlive = true;
         if (snap != null && snap.has("friend") && snap.get("friend").isJsonObject()) {
             JsonObject fObj = snap.getAsJsonObject("friend");
@@ -834,7 +850,8 @@ public final class StateDiffTracker {
             boolean vis = boolOr(fObj, "visible", true);
             hasVisFriend = sameDim && vis;
             friendName = strOr(fObj, "name", "");
-            friendAlive = boolOr(fObj, "is_alive", true);
+            hasFriendAlive = fObj.has("is_alive") && fObj.get("is_alive").isJsonPrimitive();
+            friendAlive = hasFriendAlive && boolOr(fObj, "is_alive", true);
             if (hasVisFriend) {
                 friendFlying = boolOr(fObj, "flying", false);
                 friendFallFlying = boolOr(fObj, "fall_flying", false);
@@ -919,6 +936,7 @@ public final class StateDiffTracker {
                 friendFallFlying,
                 friendSleeping,
                 friendVehicle,
+                hasFriendAlive,
                 friendAlive,
                 isRaining,
                 isThundering,

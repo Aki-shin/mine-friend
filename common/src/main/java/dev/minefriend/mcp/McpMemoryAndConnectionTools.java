@@ -451,7 +451,8 @@ final class McpMemoryAndConnectionTools {
             case "query_knowledge" -> {
                 ModKnowledgeService mk = runtime.getModKnowledge();
                 if (mk == null) yield McpAuthAndSessionGuard.toolError("ModKnowledgeService is unavailable.");
-                String id = McpAuthAndSessionGuard.strArg(args, "id", "").trim();
+                String id = McpAuthAndSessionGuard.strArg(args, "id",
+                        McpAuthAndSessionGuard.strArg(args, "name", "")).trim();
                 String query = McpAuthAndSessionGuard.strArg(args, "query", McpAuthAndSessionGuard.strArg(args, "text", ""));
                 String kindOrTag = McpAuthAndSessionGuard.strArg(args, "kind", "");
                 int limit = McpAuthAndSessionGuard.intArg(args, "limit", 8);
@@ -615,8 +616,11 @@ final class McpMemoryAndConnectionTools {
                     "allow_slash_commands cannot be modified via MCP; edit mine-friend/config.json manually on the server.");
         }
         applyCommonConfigArgs(targetCfg, args);
-        if (comp != null && comp.getAgentState() != null && args.has("friend_username") && !args.get("friend_username").isJsonNull()) {
-            comp.getAgentState().setPrimaryFriendName(targetCfg.getFriendUsername());
+        if (args.has("friend_username") && !args.get("friend_username").isJsonNull()) {
+            AgentStateService targetState = comp != null ? comp.getAgentState() : runtime.getAgentState();
+            if (targetState != null) {
+                targetState.setPrimaryFriendName(targetCfg.getFriendUsername());
+            }
         }
 
         return switch (action) {

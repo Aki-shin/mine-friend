@@ -312,4 +312,38 @@ class StateDiffTrackerTest {
         assertTrue(d3.get("on_fire_changed").getAsBoolean());
         assertFalse(d3.get("friend_alive_changed").getAsBoolean());
     }
+
+    @Test
+    void detectsObjectShapedActiveEffectsAndIgnoresOmittedFriendAlive() {
+        StateDiffTracker tracker = new StateDiffTracker();
+        JsonObject s0 = snapshot(0, 20, 0, 0);
+        JsonObject f0 = new JsonObject();
+        f0.addProperty("name", "Alex");
+        f0.addProperty("same_dimension", true);
+        f0.addProperty("visible", true);
+        f0.addProperty("is_alive", false);
+        s0.add("friend", f0);
+        s0.getAsJsonObject("self").add("active_effects", new com.google.gson.JsonArray());
+        tracker.computeAndAdvance("eff", s0, presence(true), "behaviors/kernel", "idle", "g", Set.of());
+
+        // Object-shaped active_effects (matching WorldSnapshotService) + omitted is_alive on cross-dim switch
+        JsonObject s1 = snapshot(0, 20, 0, 0);
+        com.google.gson.JsonArray effArr = new com.google.gson.JsonArray();
+        JsonObject poison = new JsonObject();
+        poison.addProperty("id", "minecraft:poison");
+        poison.addProperty("amplifier", 1);
+        poison.addProperty("duration_ticks", 120);
+        poison.addProperty("harmful", true);
+        effArr.add(poison);
+        s1.getAsJsonObject("self").add("active_effects", effArr);
+        JsonObject f1 = new JsonObject();
+        f1.addProperty("name", "Alex");
+        f1.addProperty("same_dimension", false);
+        s1.add("friend", f1);
+
+        JsonObject d1 = tracker.computeAndAdvance("eff", s1, presence(true), "behaviors/kernel", "idle", "g", Set.of());
+        assertTrue(d1.get("has_changes").getAsBoolean());
+        assertTrue(d1.has("active_effects_changed"));
+        assertFalse(d1.has("friend_alive_changed"), "Omitted friend.is_alive must not fabricate friend_alive_changed");
+    }
 }

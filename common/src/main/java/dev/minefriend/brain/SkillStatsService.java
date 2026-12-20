@@ -185,30 +185,18 @@ public final class SkillStatsService {
                 if (obj.has("code_hash") && obj.get("code_hash").isJsonPrimitive()) {
                     entry.codeHash = obj.get("code_hash").getAsString();
                 }
-                if (obj.has("ok") && obj.get("ok").isJsonPrimitive()) {
-                    entry.okCount = Math.max(0, obj.get("ok").getAsInt());
-                }
-                if (obj.has("env_fail") && obj.get("env_fail").isJsonPrimitive()) {
-                    entry.envFailCount = Math.max(0, obj.get("env_fail").getAsInt());
-                }
-                if (obj.has("code_err") && obj.get("code_err").isJsonPrimitive()) {
-                    entry.codeErrorCount = Math.max(0, obj.get("code_err").getAsInt());
-                }
-                if (obj.has("stalls") && obj.get("stalls").isJsonPrimitive()) {
-                    entry.stallCount = Math.max(0, obj.get("stalls").getAsInt());
-                }
-                if (obj.has("total_ok_ms") && obj.get("total_ok_ms").isJsonPrimitive()) {
-                    entry.totalOkDurationMs = Math.max(0L, obj.get("total_ok_ms").getAsLong());
-                }
+                entry.okCount = intOr(obj, "ok", 0);
+                entry.envFailCount = intOr(obj, "env_fail", 0);
+                entry.codeErrorCount = intOr(obj, "code_err", 0);
+                entry.stallCount = intOr(obj, "stalls", 0);
+                entry.totalOkDurationMs = longOr(obj, "total_ok_ms", 0L);
                 if (obj.has("last_fail_kind") && obj.get("last_fail_kind").isJsonPrimitive()) {
                     entry.lastFailKind = obj.get("last_fail_kind").getAsString();
                 }
                 if (obj.has("last_fail_reason") && obj.get("last_fail_reason").isJsonPrimitive()) {
                     entry.lastFailReason = truncateReason(obj.get("last_fail_reason").getAsString());
                 }
-                if (obj.has("updated_at_ms") && obj.get("updated_at_ms").isJsonPrimitive()) {
-                    entry.lastUpdatedMs = Math.max(0L, obj.get("updated_at_ms").getAsLong());
-                }
+                entry.lastUpdatedMs = longOr(obj, "updated_at_ms", 0L);
                 entries.put(key, entry);
             }
             evictExcessLocked();
@@ -339,6 +327,32 @@ public final class SkillStatsService {
         }
     }
 
+    public synchronized java.util.Set<String> getTrackedModuleKeys() {
+        return java.util.Set.copyOf(entries.keySet());
+    }
+
+    private static int intOr(JsonObject obj, String key, int def) {
+        if (obj != null && obj.has(key) && obj.get(key).isJsonPrimitive()
+                && obj.get(key).getAsJsonPrimitive().isNumber()) {
+            try {
+                return Math.max(0, obj.get(key).getAsInt());
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        return def;
+    }
+
+    private static long longOr(JsonObject obj, String key, long def) {
+        if (obj != null && obj.has(key) && obj.get(key).isJsonPrimitive()
+                && obj.get(key).getAsJsonPrimitive().isNumber()) {
+            try {
+                return Math.max(0L, obj.get(key).getAsLong());
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        return def;
+    }
+
     private String serializeBoundedLocked() {
         evictExcessLocked();
         JsonObject root = toJson();
@@ -351,7 +365,8 @@ public final class SkillStatsService {
             root = toJson();
             compact = COMPACT_GSON.toJson(root);
         }
-        return PRETTY_GSON.toJson(root);
+        String pretty = PRETTY_GSON.toJson(root);
+        return pretty.getBytes(StandardCharsets.UTF_8).length <= MAX_SERIALIZED_BYTES ? pretty : compact;
     }
 
     private void markDirtyAndSave(boolean immediateAsync) {

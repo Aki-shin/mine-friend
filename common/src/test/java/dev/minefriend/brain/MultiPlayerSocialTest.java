@@ -76,6 +76,14 @@ class MultiPlayerSocialTest {
         assertTrue(bnRels.has("Player7"));
         assertTrue(bnRels.toString().getBytes(StandardCharsets.UTF_8).length <= 1536);
 
+        // Switching primary friend isolates legacy WM.relationship (zero cross-player contamination)
+        state.setPrimaryFriendName("Player5");
+        JsonObject p5Legacy = state.getWmCopy().getAsJsonObject("relationship");
+        assertEquals(5, p5Legacy.get("seen").getAsInt());
+        assertFalse(p5Legacy.has("trust"), "Switching primary to Player5 must not leak Triminum's legacy fields");
+        state.setPrimaryFriendName("Triminum");
+        assertEquals(0.95, state.getWmCopy().getAsJsonObject("relationship").get("trust").getAsDouble(), 0.001);
+
         state.flush();
     }
 

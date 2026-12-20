@@ -443,8 +443,41 @@ public final class AgentStateService {
         return memoryDir.getParent();
     }
 
-    public void setPrimaryFriendName(String name) {
-        this.primaryFriendName = normalizePlayerKey(name);
+    public synchronized void setPrimaryFriendName(String name) {
+        String next = normalizePlayerKey(name);
+        String prev = this.primaryFriendName;
+        if (!prev.isEmpty() && !next.isEmpty() && !prev.equalsIgnoreCase(next)) {
+            JsonObject rels = (wm.has("relationships") && wm.get("relationships").isJsonObject())
+                    ? wm.getAsJsonObject("relationships").deepCopy()
+                    : new JsonObject();
+            JsonObject prevLegacy = (wm.has("relationship") && wm.get("relationship").isJsonObject())
+                    ? wm.getAsJsonObject("relationship").deepCopy()
+                    : new JsonObject();
+            if (prevLegacy.size() > 0) {
+                String oldKey = findExistingKeyIgnoreCase(rels, prev);
+                String saveKey = oldKey != null ? oldKey : prev;
+                JsonObject existingOld = (oldKey != null && rels.get(oldKey).isJsonObject())
+                        ? rels.getAsJsonObject(oldKey).deepCopy()
+                        : new JsonObject();
+                for (Map.Entry<String, JsonElement> e : prevLegacy.entrySet()) {
+                    if (!existingOld.has(e.getKey())) {
+                        existingOld.add(e.getKey(), e.getValue().deepCopy());
+                    }
+                }
+                if (oldKey != null) rels.remove(oldKey);
+                rels.add(saveKey, enforceObjectBounds(existingOld, MAX_RELATIONSHIP_KEYS_PER_PLAYER, MAX_RELATIONSHIP_BYTES_PER_PLAYER));
+                wm.add("relationships", enforceRelationshipsBounds(rels, next));
+            }
+            String newKey = findExistingKeyIgnoreCase(wm.getAsJsonObject("relationships"), next);
+            if (newKey != null && wm.getAsJsonObject("relationships").get(newKey).isJsonObject()) {
+                wm.add("relationship", enforceObjectBounds(
+                        wm.getAsJsonObject("relationships").getAsJsonObject(newKey).deepCopy(), 16, 1536));
+            } else {
+                wm.add("relationship", new JsonObject());
+            }
+            saveWmThrottled();
+        }
+        this.primaryFriendName = next;
     }
 
     public String getPrimaryFriendName() {

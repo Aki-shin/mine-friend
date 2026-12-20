@@ -59,6 +59,7 @@ module.exports = {
               return "RUNNING";
             }
           } catch (e) {
+            if (typeof __recordSkillOutcome === "function") __recordSkillOutcome(rName, "code", String(e), 0);
             reportScriptError(ctx, "kernel_reflex_err_" + rName, rName, e);
           } finally {
             if (typeof __recordRunningReflex === "function") __recordRunningReflex(null);
@@ -165,12 +166,13 @@ module.exports = {
             { module: directMod, timeout_sec: mTimeoutSec, active_ticks: directActiveTicks }, 15);
         }
         if (!modParams || modParams.failOnTimeout !== false) {
+          var timeoutTicks = directActiveTicks;
           directActiveTicks = 0;
           activeDirectKey = "";
           try {
             if (ctx.raw && typeof ctx.raw.clearControls === "function") ctx.raw.clearControls();
           } catch (ignoreTimeoutClear) {}
-          if (typeof __clearDirectModule === "function") __clearDirectModule(directMod, "timeout", "Timed out after " + mTimeoutSec + "s", Math.round(directActiveTicks * 50));
+          if (typeof __clearDirectModule === "function") __clearDirectModule(directMod, "timeout", "Timed out after " + mTimeoutSec + "s", Math.round(timeoutTicks * 50));
           return "FAILURE";
         }
       }
@@ -190,6 +192,8 @@ module.exports = {
               if (ctx.raw && typeof ctx.raw.clearControls === "function") ctx.raw.clearControls();
             } catch (ignoreDoneClear) {}
             if (typeof __clearDirectModule === "function") __clearDirectModule(directMod, directRes === "SUCCESS" ? "ok" : "env", directRes === "FAILURE" ? "returned FAILURE" : "", Math.round(doneTicks * 50));
+          } else if (typeof __recordSkillOutcome === "function") {
+            __recordSkillOutcome(directMod, directRes === "SUCCESS" ? "ok" : "env", directRes === "FAILURE" ? "returned FAILURE" : "", Math.round(doneTicks * 50));
           }
         }
         return directRes;
@@ -202,6 +206,8 @@ module.exports = {
         reportScriptError(ctx, "kernel_mod_err_" + directMod, directMod, modErr);
         if (!(modParams && modParams.repeat === true)) {
           if (typeof __clearDirectModule === "function") __clearDirectModule(directMod, "code", String(modErr), 0);
+        } else if (typeof __recordSkillOutcome === "function") {
+          __recordSkillOutcome(directMod, "code", String(modErr), 0);
         }
         return "FAILURE";
       }
@@ -219,6 +225,7 @@ module.exports = {
           if (ctx.raw && typeof ctx.raw.clearControls === "function") ctx.raw.clearControls();
         } catch (ignoreFbClear) {}
         if (typeof __recordActiveBranch === "function") __recordActiveBranch("kernel/idle", true);
+        if (typeof __recordSkillOutcome === "function") __recordSkillOutcome(fbMod, "code", String(fbErr), 0);
         reportScriptError(ctx, "kernel_fb_err_" + fbMod, fbMod, fbErr);
         return "RUNNING";
       }

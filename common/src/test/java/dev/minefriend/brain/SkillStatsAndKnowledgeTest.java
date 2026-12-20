@@ -138,7 +138,7 @@ class SkillStatsAndKnowledgeTest {
         assertFalse(mergedPower.has("fe_per_tick"));
         assertEquals("fe_input", mergedPower.getAsJsonObject("sides").get("back").getAsString());
 
-        // Add second entry & verify query ranking
+        // Add second entry & verify query ranking + multi-word tokenized query
         JsonObject obsPatch = new JsonObject();
         obsPatch.addProperty("kind", "machine");
         obsPatch.addProperty("summary", "Presses plates in create");
@@ -152,8 +152,11 @@ class SkillStatsAndKnowledgeTest {
         JsonArray ranked = reloaded.query("machine", "machine", 8);
         assertEquals(2, ranked.size());
         assertEquals("mekanism:crusher", ranked.get(0).getAsJsonObject().get("id").getAsString());
+        JsonArray multiWord = reloaded.query("mekanism dust", "", 8);
+        assertEquals(1, multiWord.size());
+        assertEquals("mekanism:crusher", multiWord.get(0).getAsJsonObject().get("id").getAsString());
 
-        // Non-destructive import preserves local verified entry while upgrading hypothesis and inserting new
+        // Non-destructive import preserves local verified entry while upgrading hypothesis and inserting new (and ignores bad numeric strings)
         JsonObject bundle = new JsonObject();
         JsonObject entries = new JsonObject();
         JsonObject overwriteCrusher = new JsonObject();
@@ -164,6 +167,7 @@ class SkillStatsAndKnowledgeTest {
         JsonObject upgradePress = new JsonObject();
         upgradePress.addProperty("summary", "Confirmed mechanical press");
         upgradePress.addProperty("confidence", "observed");
+        upgradePress.addProperty("updated_at_ms", "2026-01-01");
         entries.add("create:mechanical_press", upgradePress);
 
         JsonObject newEntry = new JsonObject();

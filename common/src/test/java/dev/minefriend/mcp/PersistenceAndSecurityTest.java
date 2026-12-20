@@ -140,7 +140,7 @@ class PersistenceAndSecurityTest {
         String initReply = McpStdioBridge.handleOfflineRpc(nestedIdReq, "http://127.0.0.1:25580/mcp", "{\"tools\":[]}");
         JsonObject initJson = JsonParser.parseString(initReply).getAsJsonObject();
         assertEquals(42, initJson.get("id").getAsInt());
-        assertEquals("3.6.1", initJson.getAsJsonObject("result").getAsJsonObject("serverInfo").get("version").getAsString());
+        assertEquals("3.7.0", initJson.getAsJsonObject("result").getAsJsonObject("serverInfo").get("version").getAsString());
         assertEquals("2024-11-05", initJson.getAsJsonObject("result").get("protocolVersion").getAsString());
 
         String callReply = McpStdioBridge.handleOfflineRpc(
@@ -315,7 +315,7 @@ class PersistenceAndSecurityTest {
                     java.net.http.HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
             assertEquals(200, healthResp.statusCode());
             JsonObject healthJson = JsonParser.parseString(healthResp.body()).getAsJsonObject();
-            assertEquals("3.6.1", healthJson.get("version").getAsString());
+            assertEquals("3.7.0", healthJson.get("version").getAsString());
             assertFalse(healthJson.get("boot_id").getAsString().isBlank());
             assertFalse(healthJson.get("world_open").getAsBoolean());
 

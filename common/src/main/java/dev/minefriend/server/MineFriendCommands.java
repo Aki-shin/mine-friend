@@ -49,9 +49,6 @@ public final class MineFriendCommands {
         if (src.getEntity() instanceof CompanionServerPlayer) {
             return false;
         }
-        if (src.getEntity() == null) {
-            return true; // Dedicated server console / RCON
-        }
         if (src.hasPermission(2)) {
             return true;
         }
@@ -73,6 +70,7 @@ public final class MineFriendCommands {
         ServerCompanionManager mgr = getManager();
         if (mgr != null) {
             for (CompanionInstance inst : mgr.getLoadedCompanions()) {
+                if (!canControl(ctx.getSource(), inst)) continue;
                 builder.suggest(inst.getCurrentIdentityName());
             }
         }
@@ -149,8 +147,10 @@ public final class MineFriendCommands {
         }
         String actor = src.getEntity() instanceof ServerPlayer sp ? sp.getGameProfile().getName() : "console";
         int changed = 0;
+        boolean allTarget = "all".equalsIgnoreCase(targetArg == null ? "all" : targetArg.trim());
         for (CompanionInstance inst : findMatching(mgr, targetArg)) {
             if (!canControl(src, inst)) continue;
+            if (allTarget && !inst.isJoinedInSession()) continue;
             inst.setBrainPaused(paused, "slash_command", actor);
             String verb = paused ? "paused" : "resumed";
             src.sendSuccess(() -> Component.literal("MineFriend: " + inst.getCurrentIdentityName() + " " + verb + "."), false);

@@ -62,7 +62,7 @@ final class McpToolSchemaRegistry {
         queryProps.add("timeout_ms", prop("integer", "Hard execution budget in milliseconds (25-150, default 100)."));
         tools.add(toolDef(
                 "query_world",
-                "Execute on-demand strictly read-only spatial queries (`queries/*.js` or `inline_js`) with access to `sensors`, `nav`, `recipes`, and read-only `map`/`wm` (zero body interruption, hard timeout budget), or `list` available queries.",
+                "Execute on-demand strictly read-only spatial queries (`queries/*.js` or `inline_js`) with access to `sensors`, `nav`, `recipes`, `knowledge`, and read-only `map`/`wm` (zero body interruption, hard timeout budget), or `list` available queries.",
                 queryProps,
                 List.of("action")
         ));
@@ -241,8 +241,8 @@ final class McpToolSchemaRegistry {
                         "upsert_knowledge", "query_knowledge", "remove_knowledge")));
         memProps.add("name", prop("string", "Waypoint or LTM entry name (or fallback id for map/knowledge actions or player name for patch_relationship)."));
         memProps.add("player", prop("string", "Optional target player username for action='patch_relationship' (updates WM.relationships[player] and mirrors legacy WM.relationship if it matches primary friend)."));
-        memProps.add("id", prop("string", "Zone, POI, or goal identifier."));
-        memProps.add("kind", prop("string", "Zone/POI kind (e.g. 'base', 'farm', 'ore', 'cave', 'hazard'), signal kind for action='emit_signal' (default 'notice', <=48 chars), OR map category ('zone'|'container'|'poi') for action='remove_map_entry'."));
+        memProps.add("id", prop("string", "Zone, POI, goal, or mod_knowledge identifier (e.g. 'mekanism:crusher')."));
+        memProps.add("kind", prop("string", "Zone/POI kind (e.g. 'base', 'farm', 'ore', 'cave', 'hazard'), signal kind for action='emit_signal' (default 'notice', <=48 chars), map category ('zone'|'container'|'poi') for action='remove_map_entry', free category for 'upsert_knowledge', OR kind/tag filter for 'query_knowledge'."));
         memProps.add("type", enumProp("string", "LTM record type for action='store_ltm'.",
                 List.of("place", "rule_or_promise", "friend_preference", "adventure_memory")));
         memProps.add("dimension", prop("string", "Dimension ID (defaults to current dimension)."));
@@ -273,11 +273,11 @@ final class McpToolSchemaRegistry {
         memProps.add("replace_facts", prop("boolean", "Replace facts instead of deep merge-patch for action='upsert_knowledge' (default false)."));
         memProps.add("radius", prop("number", "Spatial auto-recall radius (default 32) or fallback zone radius for action='upsert_zone'."));
         memProps.add("importance", prop("integer", "LTM importance weight 1-5 (default 3)."));
-        JsonObject tagsProp = prop("array", "Optional keyword tags for action='store_ltm' or goal/promise lists.");
+        JsonObject tagsProp = prop("array", "Optional keyword tags for action='store_ltm', 'upsert_knowledge' (<=8 tags), or goal/promise lists.");
         tagsProp.add("items", strItem);
         memProps.add("tags", tagsProp);
-        memProps.add("query", prop("string", "Search query for action='query_ltm'."));
-        memProps.add("limit", prop("integer", "Max results for query_ltm (default 10)."));
+        memProps.add("query", prop("string", "Search query for action='query_ltm' or 'query_knowledge' (supports multi-word tokenized matching)."));
+        memProps.add("limit", prop("integer", "Max results for query_ltm (default 10) or query_knowledge (default 8, max 16)."));
         memProps.add("behavior", prop("string", "Target behavior module for action='set_intention'."));
         memProps.add("expected_delta", freeObjectProp("Expected outcome monitor spec for action='set_intention'."));
         memProps.add("promise", prop("string", "Optional promise to append to WM.promises for action='set_intention'."));
@@ -303,7 +303,7 @@ final class McpToolSchemaRegistry {
         memProps.add("text", prop("string", "Note, fact/goal, signal text, diary entry, LTM content, intention goal text, STM summary, or persona description."));
         tools.add(toolDef(
                 "manage_memory",
-                "Read and update PIANO cognitive state (`WM`, `STM`, `LTM`, `diary`), ranked/deferred `self_goals` notebook (emits `self_goal_ready` wakeups, no hidden executor), and structured spatial `world_map` (`read_map`, `upsert_zone`, `upsert_poi`, `remove_map_entry`) for the target companion.",
+                "Read and update PIANO cognitive state (`WM`, `STM`, `LTM`, `diary`), ranked/deferred `self_goals` notebook (emits `self_goal_ready` wakeups, no hidden executor), instance-shared `mod_knowledge` (`upsert_knowledge`, `query_knowledge`, `remove_knowledge`), and structured spatial `world_map` (`read_map`, `upsert_zone`, `upsert_poi`, `remove_map_entry`) for the target companion.",
                 memProps,
                 List.of("action")
         ));

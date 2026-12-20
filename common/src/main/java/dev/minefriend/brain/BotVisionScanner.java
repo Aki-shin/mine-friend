@@ -749,6 +749,7 @@ final class BotVisionScanner {
 
         List<BotHardwareBridge.EntityView> out = new ArrayList<>();
         for (Entity e : rawList) {
+            if (dev.minefriend.world.PerceptionPolicy.isFakePlayerClass(e.getClass())) continue;
             if (player.distanceTo(e) > rad) continue;
             boolean matches;
             if (entityTagKey != null) {
@@ -766,6 +767,10 @@ final class BotVisionScanner {
             }
             if (!matches) continue;
             boolean vis = hasEntityLos(e);
+            if (e instanceof Player p && p != state.friendEntity
+                    && dev.minefriend.world.PerceptionPolicy.isRealHumanPlayerInLevel(p) && !vis) {
+                continue;
+            }
             if (requireLos && !vis) continue;
             out.add(new BotHardwareBridge.EntityView(player, e, vis));
             if (out.size() >= limit) break;

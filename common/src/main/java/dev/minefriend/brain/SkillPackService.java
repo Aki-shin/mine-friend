@@ -62,6 +62,7 @@ public final class SkillPackService {
     private static final int MAX_EXPORT_TOTAL_BYTES = 2_097_152;
     private static final int MAX_KNOWLEDGE_BUNDLE_BYTES = 262_144;
     private static final Gson PRETTY_GSON = new GsonBuilder().setPrettyPrinting().create();
+    private static final Gson COMPACT_GSON = new Gson();
 
     public record ExportOptions(
             String description,
@@ -378,6 +379,10 @@ public final class SkillPackService {
                     if (!pReal.startsWith(wsReal)) continue;
                     String rel = workspaceDir.relativize(p).toString().replace('\\', '/');
                     if (!isSafePackRelPath(rel) || CORE_KERNEL_FILES.contains(rel)) continue;
+                    long fSize = Files.size(pReal);
+                    if (fSize > MAX_EXPORT_FILE_BYTES) {
+                        throw new IllegalArgumentException("File '" + rel + "' exceeds max export size (" + MAX_EXPORT_FILE_BYTES + " bytes).");
+                    }
                     String content = Files.readString(pReal, StandardCharsets.UTF_8);
                     String knownHash = manifest.fileHashes().get(rel);
                     if (knownHash != null && !knownHash.isBlank()
@@ -448,10 +453,14 @@ public final class SkillPackService {
                 derivedHooks.add(h);
             }
         }
-        for (String modId : exportedModuleIds) {
-            String h = normalizeHookId(modId);
-            if (!h.isEmpty() && derivedHooks.size() < 16) {
-                derivedHooks.add(h);
+        // Only auto-discover all cognition/* files as 1Hz hooks when neither scratchpad nor manifest
+        // declared any exported hook (avoids forcing helper modules into 1Hz execution).
+        if (derivedHooks.isEmpty()) {
+            for (String modId : exportedModuleIds) {
+                String h = normalizeHookId(modId);
+                if (!h.isEmpty() && derivedHooks.size() < 16) {
+                    derivedHooks.add(h);
+                }
             }
         }
 
@@ -517,9 +526,7 @@ public final class SkillPackService {
         JsonArray filesArr = new JsonArray();
         for (Map.Entry<String, String> entry : collected.entrySet()) {
             Path dst = packDir.resolve(entry.getKey()).normalize();
-            if (!dst.startsWith(packDir.normalize())) {
-                throw new SecurityException("Target file escapes export pack directory: " + entry.getKey());
-            }
+            ensureNoSymlinkEscape(packDir, packDirReal, dst);
             AtomicFileStore.writeUtf8Atomic(dst, entry.getValue());
             filesArr.add(entry.getKey());
         }
@@ -527,8 +534,10 @@ public final class SkillPackService {
         String kind = normalizePackKind((opts != null && opts.kind() != null && !opts.kind().isBlank()) ? opts.kind() : "addon");
         String version = (opts != null && opts.version() != null && !opts.version().isBlank())
                 ? opts.version().trim() : "1.0.0";
+        if (version.length() > 32) version = version.substring(0, 32);
         String description = (opts != null && opts.description() != null && !opts.description().isBlank())
                 ? opts.description().trim() : ("Exported skill pack '" + packId + "'");
+        if (description.length() > 512) description = description.substring(0, 512);
         String defaultBehavior = "addon".equals(kind) ? "" : "behaviors/kernel";
 
         JsonArray hooksArr = new JsonArray();
@@ -548,12 +557,24 @@ public final class SkillPackService {
             packMeta.add("unresolved_requires", unresolvedArr);
         }
         if (knowledgeBundle != null) {
-            packMeta.addProperty("has_mod_knowledge", true);
-            packMeta.addProperty("mod_knowledge_entries", bundledKnowledgeCount);
-            AtomicFileStore.writeUtf8Atomic(packDir.resolve("mod_knowledge.json"), PRETTY_GSON.toJson(knowledgeBundle));
+            String knowledgeText = PRETTY_GSON.toJson(knowledgeBundle);
+            if (knowledgeText.getBytes(StandardCharsets.UTF_8).length > MAX_KNOWLEDGE_BUNDLE_BYTES) {
+                knowledgeText = COMPACT_GSON.toJson(knowledgeBundle);
+            }
+            if (knowledgeText.getBytes(StandardCharsets.UTF_8).length <= MAX_KNOWLEDGE_BUNDLE_BYTES) {
+                packMeta.addProperty("has_mod_knowledge", true);
+                packMeta.addProperty("mod_knowledge_entries", bundledKnowledgeCount);
+                Path kDst = packDir.resolve("mod_knowledge.json").normalize();
+                ensureNoSymlinkEscape(packDir, packDirReal, kDst);
+                AtomicFileStore.writeUtf8Atomic(kDst, knowledgeText);
+            } else {
+                bundledKnowledgeCount = 0;
+            }
         }
 
-        AtomicFileStore.writeUtf8Atomic(packDir.resolve("pack.json"), PRETTY_GSON.toJson(packMeta));
+        Path packJsonDst = packDir.resolve("pack.json").normalize();
+        ensureNoSymlinkEscape(packDir, packDirReal, packJsonDst);
+        AtomicFileStore.writeUtf8Atomic(packJsonDst, PRETTY_GSON.toJson(packMeta));
 
         JsonObject res = new JsonObject();
         res.addProperty("ok", true);
@@ -828,6 +849,32 @@ public final class SkillPackService {
             s = s + ".js";
         }
         return s;
+    }
+
+    private static void ensureNoSymlinkEscape(Path packDir, Path packDirReal, Path dst) throws IOException {
+        Path normRoot = packDir.normalize();
+        Path normDst = dst.normalize();
+        if (!normDst.startsWith(normRoot)) {
+            throw new SecurityException("Target file escapes export pack directory: " + normDst.getFileName());
+        }
+        Path rel = normRoot.relativize(normDst);
+        Path cur = normRoot;
+        for (int i = 0; i < rel.getNameCount(); i++) {
+            cur = cur.resolve(rel.getName(i));
+            if (Files.isSymbolicLink(cur)) {
+                throw new SecurityException("Refusing to write through symlink in export pack: " + rel);
+            }
+        }
+        Path parent = normDst.getParent();
+        if (parent != null) {
+            Files.createDirectories(parent);
+            if (!parent.toRealPath().startsWith(packDirReal)) {
+                throw new SecurityException("Target parent directory escapes export pack: " + rel);
+            }
+        }
+        if (Files.exists(normDst) && !normDst.toRealPath().startsWith(packDirReal)) {
+            throw new SecurityException("Target file escapes export pack: " + rel);
+        }
     }
 
     private static boolean isSafePackRelPath(String rel) {

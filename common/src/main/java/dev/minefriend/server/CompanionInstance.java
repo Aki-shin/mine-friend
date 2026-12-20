@@ -219,7 +219,7 @@ public final class CompanionInstance {
         this.agentState.setPrimaryFriendName(this.config.getFriendUsername());
         this.worldMap = new WorldMapService(workspaceDir, sharedWorldMap);
         this.eventBus = new EventBusQueue();
-        this.jsBrain = new JsBrainEngine(this.config, this.eventBus);
+        this.jsBrain = new JsBrainEngine(this.config, this.eventBus, runtime != null ? runtime.getModKnowledge() : null);
         this.jsBrain.setAgentStateService(this.agentState);
         this.agentState.demoteActiveSelfGoalsOnStartup();
         if (this.jsBrain.getTaskQueueSize() == 0 && "behaviors/kernel".equals(this.jsBrain.getActiveBehaviorName())) {

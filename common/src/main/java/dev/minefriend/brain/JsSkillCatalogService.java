@@ -76,7 +76,7 @@ final class JsSkillCatalogService {
     }
 
     Set<String> getAvailableSkillIdsSnapshot() {
-        SkillCatalogSnapshot snap = getOrBuildSnapshot(true);
+        SkillCatalogSnapshot snap = getOrBuildSnapshot(false);
         return snap != null ? snap.availableSkillIds() : Set.of();
     }
 
@@ -88,8 +88,18 @@ final class JsSkillCatalogService {
     SkillCatalogSnapshot getOrBuildSnapshot(boolean allowSyncRebuild) {
         long nowMs = System.currentTimeMillis();
         long rev = skillCatalogRevision.get();
-        long stamp = computeDirsStamp();
         SkillCatalogSnapshot cur = cachedSkillSnapshot;
+        if (!allowSyncRebuild) {
+            if (cur == null) {
+                prewarmAsync();
+                return null;
+            }
+            if (cur.revision() != rev || (nowMs - cur.atMs()) >= CATALOG_TTL_MS) {
+                prewarmAsync();
+            }
+            return cur;
+        }
+        long stamp = computeDirsStamp();
         if (cur != null) {
             boolean sameVersion = cur.revision() == rev && cur.dirStamp() == stamp;
             if (sameVersion) {
@@ -98,14 +108,6 @@ final class JsSkillCatalogService {
                 }
                 return cur;
             }
-            if (!allowSyncRebuild) {
-                prewarmAsync();
-                return cur;
-            }
-        }
-        if (!allowSyncRebuild) {
-            prewarmAsync();
-            return null;
         }
         synchronized (catalogLock) {
             cur = cachedSkillSnapshot;

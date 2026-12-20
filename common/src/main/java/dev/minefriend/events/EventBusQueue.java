@@ -26,7 +26,7 @@ public final class EventBusQueue {
     private static final int MAX_AUDIO_EVENTS_IN_MEMORY = 8;
     private static final int MAX_ACTIVITY_LOG = 80;
     private static final int MAX_CURSORS = 64;
-    private static final long STALE_EVENT_TTL_MS = 180_000L;
+    private static final long STALE_EVENT_TTL_MS = 360_000L;
     private static final long CRITICAL_STALE_EVENT_TTL_MS = 600_000L;
     private static final DateTimeFormatter TIME_FMT = DateTimeFormatter.ofPattern("HH:mm:ss");
     private static final Set<String> CRITICAL_EVENT_TYPES = Set.of(

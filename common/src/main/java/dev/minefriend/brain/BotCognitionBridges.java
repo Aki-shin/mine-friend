@@ -176,7 +176,7 @@ public final class BotCognitionBridges {
         public String queryKnowledgeJson(String query, String kindOrTag, int limit) {
             ModKnowledgeService mk = state.modKnowledge();
             if (mk == null) return "[]";
-            return BridgeTickState.COMPACT_GSON.toJson(mk.query(query, kindOrTag, limit));
+            return BridgeTickState.COMPACT_GSON.toJson(mk.query(query, kindOrTag, limit, JsSandboxRuntime::isCurrentDeadlineExceeded));
         }
     }
 
