@@ -1,4 +1,4 @@
-// @skill: Zero-hardcode Tabula Rasa 20Hz execution kernel — runs default or agent-registered reflexes, drains ctx.queue with active-tick timeouts, or runs params.module / params.fallback.
+// @skill: Zero-hardcode Tabula Rasa 20Hz execution kernel — runs default or agent-registered reflexes, drains ctx.queue with active-tick timeouts, or runs one-shot params.module (auto-clears on SUCCESS/FAILURE unless moduleParams.repeat===true; returning "IDLE" marks passive standby) / params.fallback.
 // @params: { reflexes?: string[], disableBodyReflexes?: boolean, module?: string, moduleParams?: object, fallback?: string, fallbackParams?: object }
 var failCounts = {};
 var taskActiveTicks = {};
@@ -166,14 +166,30 @@ module.exports = {
         }
         if (!modParams || modParams.failOnTimeout !== false) {
           directActiveTicks = 0;
+          activeDirectKey = "";
+          try {
+            if (ctx.raw && typeof ctx.raw.clearControls === "function") ctx.raw.clearControls();
+          } catch (ignoreTimeoutClear) {}
+          if (typeof __clearDirectModule === "function") __clearDirectModule();
           return "FAILURE";
         }
       }
       if (typeof __recordActiveBranch === "function") __recordActiveBranch(directMod);
       try {
         var directRes = runNode(require(directMod), ctx, modParams);
+        if (directRes === "IDLE") {
+          if (typeof __recordActiveBranch === "function") __recordActiveBranch(directMod, true);
+          return "RUNNING";
+        }
         if (directRes === "SUCCESS" || directRes === "FAILURE") {
           directActiveTicks = 0;
+          activeDirectKey = "";
+          if (!(modParams && modParams.repeat === true)) {
+            try {
+              if (ctx.raw && typeof ctx.raw.clearControls === "function") ctx.raw.clearControls();
+            } catch (ignoreDoneClear) {}
+            if (typeof __clearDirectModule === "function") __clearDirectModule();
+          }
         }
         return directRes;
       } catch (modErr) {
@@ -181,7 +197,11 @@ module.exports = {
           if (ctx.raw && typeof ctx.raw.clearControls === "function") ctx.raw.clearControls();
         } catch (ignoreModClear) {}
         directActiveTicks = 0;
+        activeDirectKey = "";
         reportScriptError(ctx, "kernel_mod_err_" + directMod, directMod, modErr);
+        if (!(modParams && modParams.repeat === true)) {
+          if (typeof __clearDirectModule === "function") __clearDirectModule();
+        }
         return "FAILURE";
       }
     }

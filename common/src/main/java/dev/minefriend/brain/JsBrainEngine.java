@@ -1161,6 +1161,15 @@ public final class JsBrainEngine {
                     return taskQueue.pushFromJs(payload);
                 }
             });
+            ScriptableObject.putProperty(scopeRef, "__clearDirectModule", new BaseFunction() {
+                @Override
+                public Object call(Context innerCx, Scriptable scope, Scriptable thisObj, Object[] args) {
+                    clearTransientGoalParams(true);
+                    activeBranchName = "kernel/idle";
+                    passiveBranch = true;
+                    return true;
+                }
+            });
         }
     }
 

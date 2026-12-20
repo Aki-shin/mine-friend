@@ -985,4 +985,69 @@ class JsBrainAndDefaultLibraryTest {
             engine.shutdown();
         }
     }
+
+    @Test
+    void kernelDirectModuleAutoClearsOnSuccessUnlessRepeatAndSupportsIdlePassive(@TempDir Path tmp) throws Exception {
+        MineFriendConfig cfg = MineFriendConfig.load(tmp.resolve("bot_direct_mod"));
+        Path ws = cfg.getBaseDir();
+        DefaultBrainLibrary.ensureUnpacked(ws);
+        Files.createDirectories(ws.resolve("skills"));
+        Files.writeString(ws.resolve("skills/once_ok.js"),
+                "var runs = 0;\nmodule.exports = { tick: function(ctx) { runs++; ctx.state.setScratch('once_runs', runs); return 'SUCCESS'; } };\n",
+                StandardCharsets.UTF_8);
+        Files.writeString(ws.resolve("skills/idle_standby.js"),
+                "module.exports = { tick: function() { return 'IDLE'; } };\n",
+                StandardCharsets.UTF_8);
+
+        EventBusQueue bus = new EventBusQueue();
+        AgentStateService state = new AgentStateService(ws);
+        WorldMapService map = new WorldMapService(ws);
+        JsBrainEngine engine = new JsBrainEngine(cfg, bus);
+        try {
+            BotHardwareBridge bridge = new BotHardwareBridge(null, null, state, bus, engine, map, null);
+
+            // 1. One-shot cfg.module clears itself after SUCCESS and transitions to passive kernel/idle
+            JsonObject onceParams = new JsonObject();
+            onceParams.addProperty("disableBodyReflexes", true);
+            onceParams.addProperty("module", "skills/once_ok");
+            engine.activateBehavior("behaviors/kernel", false, onceParams);
+            engine.tick(bridge);
+            assertEquals("kernel/idle", engine.getActiveBranchName());
+            assertTrue(engine.isPassiveBranchActive());
+            assertFalse(engine.getStatusJson().getAsJsonObject("active_params").has("module"),
+                    "One-shot cfg.module must clear from active_params after SUCCESS");
+            assertEquals(1, state.readAll().getAsJsonObject("wm").getAsJsonObject("scratchpad").get("once_runs").getAsInt());
+
+            engine.tick(bridge);
+            assertEquals(1, state.readAll().getAsJsonObject("wm").getAsJsonObject("scratchpad").get("once_runs").getAsInt(),
+                    "Cleared one-shot module must not re-run on the next tick");
+
+            // 2. moduleParams.repeat = true keeps running across SUCCESS ticks
+            JsonObject repParams = new JsonObject();
+            repParams.addProperty("disableBodyReflexes", true);
+            repParams.addProperty("module", "skills/once_ok");
+            JsonObject mp = new JsonObject();
+            mp.addProperty("repeat", true);
+            repParams.add("moduleParams", mp);
+            engine.setActiveParams(repParams);
+            engine.tick(bridge);
+            engine.tick(bridge);
+            assertTrue(engine.getStatusJson().getAsJsonObject("active_params").has("module"),
+                    "repeat=true cfg.module must stay active after SUCCESS");
+            assertEquals(3, state.readAll().getAsJsonObject("wm").getAsJsonObject("scratchpad").get("once_runs").getAsInt());
+
+            // 3. Returning "IDLE" keeps module loaded while marking branch passive
+            JsonObject idleParams = new JsonObject();
+            idleParams.addProperty("disableBodyReflexes", true);
+            idleParams.addProperty("module", "skills/idle_standby");
+            idleParams.add("moduleParams", new JsonObject());
+            engine.setActiveParams(idleParams);
+            engine.tick(bridge);
+            assertEquals("skills/idle_standby", engine.getActiveBranchName());
+            assertTrue(engine.isPassiveBranchActive(), "Module returning IDLE must mark branch passive");
+            assertTrue(engine.getStatusJson().getAsJsonObject("active_params").has("module"));
+        } finally {
+            engine.shutdown();
+        }
+    }
 }
