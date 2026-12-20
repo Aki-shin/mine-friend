@@ -67,7 +67,11 @@ final class McpWorldAndScriptTools {
         JsBrainEngine jb = comp != null ? comp.getJsBrain() : runtime.getJsBrain();
         StateDiffTracker dt = comp != null ? comp.getStateDiffTracker() : standaloneDiffTracker;
 
-        int timeoutSec = Math.max(1, Math.min(300, McpAuthAndSessionGuard.intArg(args, "timeout_sec", 45)));
+        int maxWait = (runtime != null && runtime.getConfig() != null)
+                ? runtime.getConfig().getMcpMaxWaitSec()
+                : 55;
+        int requestedTimeoutSec = Math.max(1, McpAuthAndSessionGuard.intArg(args, "timeout_sec", 45));
+        int timeoutSec = Math.min(maxWait, requestedTimeoutSec);
         String diffCursor = McpAuthAndSessionGuard.strArg(args, "diff_cursor", "default");
         boolean includeFull = McpAuthAndSessionGuard.boolArg(args, "include_full_snapshot", false);
         boolean includeAudio = McpAuthAndSessionGuard.boolArg(args, "include_audio", true);
@@ -94,6 +98,9 @@ final class McpWorldAndScriptTools {
         List<GameEvent> batch = waitResult != null ? waitResult.events() : List.of();
         boolean morePending = waitResult != null && waitResult.morePending();
         int droppedSinceLastWait = waitResult != null ? waitResult.droppedSinceLastWait() : 0;
+        java.util.Map<String, Integer> filteredOutTypes = (waitResult != null && waitResult.filteredOutTypes() != null)
+                ? waitResult.filteredOutTypes()
+                : java.util.Map.of();
         if (superseded) {
             JsonObject supPayload = new JsonObject();
             if (comp != null) {
@@ -118,6 +125,16 @@ final class McpWorldAndScriptTools {
         }
         if (droppedSinceLastWait > 0) {
             payload.addProperty("dropped_since_last_wait", droppedSinceLastWait);
+        }
+        if (timeoutSec < requestedTimeoutSec) {
+            payload.addProperty("effective_timeout_sec", timeoutSec);
+        }
+        if (!filteredOutTypes.isEmpty()) {
+            JsonObject foObj = new JsonObject();
+            for (var entry : filteredOutTypes.entrySet()) {
+                foObj.addProperty(entry.getKey(), entry.getValue());
+            }
+            payload.add("filtered_out_types", foObj);
         }
 
         JsonArray eventsArr = new JsonArray();
@@ -162,7 +179,8 @@ final class McpWorldAndScriptTools {
                 && diff.getAsJsonObject("motion").get("task_age_sec").isJsonPrimitive()
                 && diff.getAsJsonObject("motion").get("task_age_sec").getAsDouble() >= 0.05;
         boolean cheapIdleTimeout = !includeFull && batch.isEmpty() && !hasDiffChanges && actArr.isEmpty()
-                && !morePending && droppedSinceLastWait == 0 && !firstSnapshot && !snapUnavailable && !hasActiveTaskMotion;
+                && !morePending && droppedSinceLastWait == 0 && filteredOutTypes.isEmpty()
+                && !firstSnapshot && !snapUnavailable && !hasActiveTaskMotion;
         if (cheapIdleTimeout) {
             JsonObject minimal = new JsonObject();
             if (comp != null) {
@@ -170,6 +188,9 @@ final class McpWorldAndScriptTools {
             }
             minimal.addProperty("timed_out", true);
             minimal.addProperty("has_changes", false);
+            if (timeoutSec < requestedTimeoutSec) {
+                minimal.addProperty("effective_timeout_sec", timeoutSec);
+            }
             if (diff != null && diff.has("elapsed_sec")) {
                 minimal.add("elapsed_sec", diff.get("elapsed_sec"));
             }
@@ -427,6 +448,10 @@ final class McpWorldAndScriptTools {
                 String mod = McpAuthAndSessionGuard.strArg(args, "module", fallbackMod);
                 JsonObject actRes = jb.activateBehavior(mod, false, behParams);
                 if (!actRes.has("preserved_live_runtime") || !actRes.get("preserved_live_runtime").getAsBoolean()) {
+                    String srcArg = args.has("source") && args.get("source").isJsonPrimitive()
+                            ? args.get("source").getAsString()
+                            : "self";
+                    jb.setActiveDirectModuleSource(srcArg);
                     syncIntentionIfProvided(st, args, mod, behParams);
                 }
                 yield McpAuthAndSessionGuard.toolTextSuccess(actRes);
@@ -456,6 +481,9 @@ final class McpWorldAndScriptTools {
                             promise
                     );
                 }
+                if (args.has("source") && args.get("source").isJsonPrimitive()) {
+                    jb.setActiveDirectModuleSource(args.get("source").getAsString());
+                }
                 yield McpAuthAndSessionGuard.toolTextSuccess(jb.setActiveParams(behParams));
             }
             case "enqueue" -> {
@@ -473,6 +501,9 @@ final class McpWorldAndScriptTools {
                 }
                 if (args.has("priority") && args.get("priority").isJsonPrimitive()) {
                     taskObj.add("priority", args.get("priority"));
+                }
+                if (args.has("source") && args.get("source").isJsonPrimitive()) {
+                    taskObj.add("source", args.get("source"));
                 }
                 if (args.has("interruptible") && args.get("interruptible").isJsonPrimitive()) {
                     taskObj.add("interruptible", args.get("interruptible"));
@@ -1093,6 +1124,9 @@ final class McpWorldAndScriptTools {
         s.addProperty("awaiting_respawn", comp != null && comp.isAwaitingRespawn());
         if (snap != null) {
             if (snap.has("is_night")) s.add("is_night", snap.get("is_night"));
+            if (snap.has("has_sky_light")) s.add("has_sky_light", snap.get("has_sky_light"));
+            if (snap.has("has_fixed_time")) s.add("has_fixed_time", snap.get("has_fixed_time"));
+            if (snap.has("has_ceiling")) s.add("has_ceiling", snap.get("has_ceiling"));
             if (snap.has("self") && snap.get("self").isJsonObject()) {
                 JsonObject self = snap.getAsJsonObject("self");
                 for (String sk : new String[]{
@@ -1144,7 +1178,8 @@ final class McpWorldAndScriptTools {
         JsonObject w = new JsonObject();
         if (snap != null) {
             for (String k : new String[]{
-                    "in_world", "dimension", "biome", "day_time_ticks", "is_night", "is_raining", "is_thundering",
+                    "in_world", "dimension", "biome", "day_time_ticks", "is_night", "has_sky_light", "has_fixed_time", "has_ceiling",
+                    "is_raining", "is_thundering",
                     "friend", "presence"
             }) {
                 if (snap.has(k)) w.add(k, snap.get(k));

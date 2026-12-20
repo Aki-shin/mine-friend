@@ -754,11 +754,15 @@ public final class MineFriendRuntime {
                 MineFriendConfig effCfg = target != null ? target.getConfig() : config;
                 ServerPlayer human = ServerCompanionManager.findHumanFriend(srv, effCfg);
                 if (human != null) {
+                    var dimType = human.serverLevel().dimensionType();
                     long dayTicks = human.serverLevel().getDayTime() % 24000L;
                     unspawned.addProperty("host_player", human.getGameProfile().getName());
                     unspawned.addProperty("dimension", human.serverLevel().dimension().location().toString());
                     unspawned.addProperty("day_time_ticks", dayTicks);
-                    unspawned.addProperty("is_night", dayTicks >= 13000L && dayTicks <= 23000L);
+                    unspawned.addProperty("has_sky_light", dimType.hasSkyLight());
+                    unspawned.addProperty("has_fixed_time", dimType.hasFixedTime());
+                    unspawned.addProperty("has_ceiling", dimType.hasCeiling());
+                    unspawned.addProperty("is_night", dimType.hasSkyLight() && !dimType.hasFixedTime() && dayTicks >= 13000L && dayTicks <= 23000L);
                 }
                 return unspawned;
             }, 5000L);

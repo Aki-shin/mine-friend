@@ -1,8 +1,8 @@
 {
   "id": "living-mind",
-  "version": "3.5.0",
+  "version": "3.8.1",
   "kind": "addon",
-  "description": "Mod-agnostic autonomous personality & living-drives cognitive addon (curiosity/boredom/autonomy/social_affinity drives, throttled mood/relationship baselines, and AFK-backed curiosity_spark / boredom_impulse noticing).",
+  "description": "Option A hybrid living-mind addon: 5s homeostatic PSI/SDT stem (passive temperament-weighted drift, objective vitality, exploration/activity facts) + 24/7 steady-cruise internal_pulse emitter (60/120/180s, NO AFK kill-switch) for fast Limbic/Sensory semantic need appraisal.",
   "defaultBehavior": "",
   "cognitionHooks": [
     "cognition/living_drives",

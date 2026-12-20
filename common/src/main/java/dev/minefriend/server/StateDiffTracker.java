@@ -787,7 +787,10 @@ public final class StateDiffTracker {
 
         String dimension = snap != null ? strOr(snap, "dimension", "") : "";
         String biome = snap != null ? strOr(snap, "biome", "") : "";
-        boolean hasIsNight = snap != null && snap.has("is_night") && snap.get("is_night").isJsonPrimitive();
+        boolean hasSkyLight = snap == null || !snap.has("has_sky_light") || boolOr(snap, "has_sky_light", true);
+        boolean hasFixedTime = snap != null && snap.has("has_fixed_time") && boolOr(snap, "has_fixed_time", false);
+        boolean hasCeiling = snap != null && snap.has("has_ceiling") && boolOr(snap, "has_ceiling", false);
+        boolean hasIsNight = hasSkyLight && !hasFixedTime && snap != null && snap.has("is_night") && snap.get("is_night").isJsonPrimitive();
         boolean isNight = hasIsNight && snap.get("is_night").getAsBoolean();
 
         boolean hasSelf = snap != null && snap.has("self") && snap.get("self").isJsonObject();
@@ -799,8 +802,8 @@ public final class StateDiffTracker {
         int airSupply = 300;
         int blockLight = -1;
         int skyLight = 15;
-        boolean isRaining = snap != null && boolOr(snap, "is_raining", false);
-        boolean isThundering = snap != null && boolOr(snap, "is_thundering", false);
+        boolean isRaining = hasSkyLight && !hasCeiling && snap != null && boolOr(snap, "is_raining", false);
+        boolean isThundering = hasSkyLight && !hasCeiling && snap != null && boolOr(snap, "is_thundering", false);
         boolean onFire = false;
         boolean inLava = false;
         boolean sleeping = false;

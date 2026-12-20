@@ -671,4 +671,54 @@ public final class MineFriendGameTests {
             removeTestBot(helper, tb);
         }
     }
+
+    @GameTest(template = "empty_11x11", timeoutTicks = 100)
+    public static void containerSlotMayPlaceProbesAndDimensionSensors(GameTestHelper helper) {
+        fillStoneFloor(helper, 1, 9, 1, 1, 9);
+        TestBot tb = spawnTestBot(helper, 5.5, 2.0, 2.5);
+        try {
+            // 1. DimensionType capability sensors in Overworld
+            tb.bridge().beginServerTick(tb.player(), null);
+            helper.assertTrue(tb.bridge().sensors.hasSkyLight(), "Overworld must report hasSkyLight==true");
+            helper.assertTrue(!tb.bridge().sensors.hasFixedTime(), "Overworld must report hasFixedTime==false");
+            helper.assertTrue(!tb.bridge().sensors.hasCeiling(), "Overworld must report hasCeiling==false");
+            BlockPos botPos = tb.player().blockPosition();
+            // Safe call inside loaded Overworld
+            tb.bridge().sensors.isRainingAt(botPos.getX(), botPos.getY(), botPos.getZ());
+
+            // 2. ChestMenu mayPlace with empty cursor & empty mainHand (empty inventory fallback AND inventory item probe)
+            net.minecraft.world.SimpleContainer chest = new net.minecraft.world.SimpleContainer(27);
+            tb.player().containerMenu = net.minecraft.world.inventory.ChestMenu.threeRows(
+                    1, tb.player().getInventory(), chest);
+            tb.player().getInventory().clearContent();
+            tb.bridge().beginServerTick(tb.player(), null);
+            BotHardwareBridge.ContainerSlotLayoutView[] emptyInvLayout = tb.bridge().sensors.getContainerSlotLayout();
+            helper.assertTrue(emptyInvLayout.length > 0 && emptyInvLayout[0].mayPlace,
+                    "Chest slot 0 must report mayPlace==true even when cursor, mainHand, and inventory are empty");
+            helper.assertTrue(tb.bridge().sensors.canPlaceItemId(0, "minecraft:oak_planks"),
+                    "canPlaceItemId must return true for minecraft:oak_planks in chest slot 0");
+
+            // Add an inventory item -> multi-sample probe still reports mayPlace==true
+            tb.player().getInventory().setItem(5, new ItemStack(Items.OAK_PLANKS, 4));
+            tb.bridge().beginServerTick(tb.player(), null);
+            BotHardwareBridge.ContainerSlotLayoutView[] withInvLayout = tb.bridge().sensors.getContainerSlotLayout();
+            helper.assertTrue(withInvLayout[0].mayPlace,
+                    "Chest slot 0 must report mayPlace==true when cursor & mainHand are empty but inventory has items");
+
+            // 3. ResultSlot (crafting output) must return mayPlace==false and canPlaceItemId==false
+            net.minecraft.world.inventory.CraftingMenu craftMenu = new net.minecraft.world.inventory.CraftingMenu(
+                    2, tb.player().getInventory());
+            tb.player().containerMenu = craftMenu;
+            tb.bridge().beginServerTick(tb.player(), null);
+            helper.assertTrue(!tb.bridge().sensors.canPlaceItemId(0, "minecraft:oak_planks"),
+                    "Crafting ResultSlot 0 must report canPlaceItemId==false");
+            BotHardwareBridge.ContainerSlotLayoutView[] craftLayout = tb.bridge().sensors.getContainerSlotLayout();
+            helper.assertTrue(!craftLayout[0].mayPlace,
+                    "Crafting ResultSlot 0 must report mayPlace==false");
+
+            helper.succeed();
+        } finally {
+            removeTestBot(helper, tb);
+        }
+    }
 }

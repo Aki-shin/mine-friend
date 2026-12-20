@@ -23,11 +23,11 @@ final class McpToolSchemaRegistry {
         // 1. wait_for_event
         JsonObject waitProps = new JsonObject();
         addCompanionScopeProps(waitProps);
-        waitProps.add("timeout_sec", prop("integer", "Seconds to wait for voice, chat, death, or alerts (5-300, default 45; values >60s may hit MCP host tool timeouts and delay state_diff-only observations)."));
+        waitProps.add("timeout_sec", prop("integer", "Seconds to wait for voice, chat, death, or alerts (clamped by server-only mcpMaxWaitSec, default 55s; returns effective_timeout_sec when clamped)."));
         waitProps.add("diff_cursor", prop("string", "Optional cursor ID for computing incremental `state_diff` since the previous wakeup (e.g. 'sensory', 'brain', or 'default')."));
         waitProps.add("include_full_snapshot", prop("boolean", "Include full `world_snapshot` and verbose `learned_skills` catalog instead of compact diff-centric summary (default false)."));
         waitProps.add("include_audio", prop("boolean", "Include inline base64 audio blocks for recent `voice_utterance` events (capped at 2 per response; default true)."));
-        JsonObject eventTypesProp = prop("array", "Optional filter of event types (voice_utterance, voice_transcript, chat_message, server_message, peer_speech, peer_message, internal_signal, peripheral_sight, friend_state_changed, friend_built, friend_died, hostile_noticed, item_received, novel_block_seen, curiosity_spark, boredom_impulse, self_goal_ready, task_completed, queue_completed, task_failed, task_stalled, queue_dropped, auto_respawned, auto_respawn_halted, autonomous_impulse, missing_skill, goal_completed, goal_failed, companion_died, action_stalled, uncollected_drops, field_stations_left, peer_sleeping, friend_activity_changed, ltm_place_entered, behavior_notice, damage_taken, script_error, brain_paused, brain_resumed, game_mode_changed, world_joined, world_left).");
+        JsonObject eventTypesProp = prop("array", "Optional filter of event types (voice_utterance, voice_transcript, chat_message, server_message, peer_speech, peer_message, internal_signal, peripheral_sight, friend_state_changed, friend_built, friend_died, hostile_noticed, item_received, novel_block_seen, internal_pulse, curiosity_spark, boredom_impulse, self_goal_ready, task_completed, queue_completed, task_failed, task_stalled, queue_dropped, auto_respawned, auto_respawn_halted, autonomous_impulse, missing_skill, goal_completed, goal_failed, companion_died, action_stalled, uncollected_drops, field_stations_left, peer_sleeping, friend_activity_changed, ltm_place_entered, behavior_notice, damage_taken, script_error, brain_paused, brain_resumed, game_mode_changed, world_joined, world_left).");
         JsonObject strItem = new JsonObject();
         strItem.addProperty("type", "string");
         eventTypesProp.add("items", strItem);
@@ -121,6 +121,8 @@ final class McpToolSchemaRegistry {
         behProps.add("params", freeObjectProp("Optional runtime parameters passed to the behavior/task `tick(ctx, params)` and stored in `WM.intention.params` (supports optional `stallTimeoutSec` 5-300 to override the 20s/35s `action_stalled` watchdog for slow/container work). Use action='set_params' to swap goals instantly without recompiling JS."));
         behProps.add("priority", enumProp("string", "Priority label for action='enqueue' ('normal' or 'high').",
                 List.of("normal", "high")));
+        behProps.add("source", enumProp("string", "Origin attribution for action='enqueue', 'switch_module', or 'set_params' ('self', 'friend', or 'system').",
+                List.of("self", "friend", "system")));
         behProps.add("interruptible", prop("boolean", "For action='enqueue': whether reactive interrupts may preempt this task (default true)."));
         behProps.add("front", prop("boolean", "For action='enqueue': insert at head of the queue ahead of remaining tasks (default false)."));
         JsonObject taskItemProps = new JsonObject();
@@ -128,8 +130,10 @@ final class McpToolSchemaRegistry {
         taskItemProps.add("params", freeObjectProp("Optional parameters passed to task `tick(ctx, params)` (supports optional `stallTimeoutSec` 5-300 to override the 20s/35s `action_stalled` watchdog)."));
         taskItemProps.add("label", prop("string", "Optional task label stored in WM.intention."));
         taskItemProps.add("priority", prop("string", "Optional priority label ('normal' or 'high')."));
+        taskItemProps.add("source", enumProp("string", "Optional task origin ('self', 'friend', or 'system').",
+                List.of("self", "friend", "system")));
         taskItemProps.add("interruptible", prop("boolean", "Whether reactive interrupts may preempt this task."));
-        JsonObject tasksProp = prop("array", "Ordered array of task objects ({module, params?, label?, priority?, interruptible?}) for action='replace_queue'.");
+        JsonObject tasksProp = prop("array", "Ordered array of task objects ({module, params?, label?, priority?, source?, interruptible?}) for action='replace_queue'.");
         tasksProp.add("items", objectItem(taskItemProps, List.of("module")));
         behProps.add("tasks", tasksProp);
         behProps.add("inline_js", prop("string", "CommonJS code exporting a reactive behavior tree for action='run_inline'."));
@@ -238,7 +242,7 @@ final class McpToolSchemaRegistry {
         memProps.add("action", enumProp("string", "Memory / PIANO AgentState, shared mod knowledge, internal signaling, or Spatial World Map operation.",
                 List.of("read", "save_waypoint", "remove_waypoint", "add_fact", "append_diary", "set_persona",
                         "add_self_goal", "upsert_self_goal", "remove_self_goal", "set_self_goals", "remove_promise", "set_promises",
-                        "set_intention", "patch_mood", "patch_relationship", "store_ltm", "query_ltm", "summarize_stm", "emit_signal",
+                        "set_intention", "patch_mood", "patch_relationship", "patch_drives", "patch_temperament", "store_ltm", "query_ltm", "summarize_stm", "emit_signal",
                         "read_map", "upsert_zone", "upsert_poi", "remove_map_entry",
                         "upsert_knowledge", "query_knowledge", "remove_knowledge")));
         memProps.add("name", prop("string", "Waypoint or LTM entry name (or fallback id for map/knowledge actions or player name for patch_relationship)."));
@@ -265,7 +269,7 @@ final class McpToolSchemaRegistry {
         memProps.add("protected", prop("boolean", "Whether build/clear skills should protect this zone for action='upsert_zone' (default true)."));
         memProps.add("shared", prop("boolean", "Write/remove on shared team world_map.json visible to all bots (defaults to true for protected zones, false for POIs)."));
         memProps.add("depleted", prop("boolean", "Whether a POI is depleted for action='upsert_poi' (default false)."));
-        memProps.add("meta", freeObjectProp("Optional metadata/patch object for action='upsert_poi', 'emit_signal', 'patch_mood', 'patch_relationship', or fallback 'facts' for 'upsert_knowledge'."));
+        memProps.add("meta", freeObjectProp("Optional metadata/patch object for action='upsert_poi', 'emit_signal', 'patch_mood', 'patch_relationship', 'patch_drives' (0..1 floats or null to delete), 'patch_temperament' (0.1..2.0 floats or null to delete), or fallback 'facts' for 'upsert_knowledge'."));
         memProps.add("summary", prop("string", "Short 1-line summary for action='upsert_knowledge' (<=256 chars)."));
         memProps.add("confidence", enumProp("string", "Confidence level for action='upsert_knowledge'.", List.of("verified", "observed", "hypothesis")));
         JsonObject caveatsProp = prop("array", "Optional list of caveats/pitfalls (<=8 items, <=160 chars) for action='upsert_knowledge'.");

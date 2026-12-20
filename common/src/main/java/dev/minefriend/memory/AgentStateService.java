@@ -184,15 +184,14 @@ public final class AgentStateService {
             wm.add("selfGoals", new JsonArray());
         }
         if (!wm.has("drives") || !wm.get("drives").isJsonObject()) {
-            JsonObject drives = new JsonObject();
-            drives.addProperty("caution", 0.25);
-            drives.addProperty("curiosity", 0.50);
-            drives.addProperty("boredom", 0.10);
-            drives.addProperty("social", 0.20);
-            wm.add("drives", drives);
+            wm.add("drives", new JsonObject());
         } else {
-            JsonObject drives = wm.getAsJsonObject("drives");
-            if (!drives.has("social")) drives.addProperty("social", 0.20);
+            wm.add("drives", sanitizeNumericObject(wm.getAsJsonObject("drives"), 0.0, 1.0, 16, 32, 1024));
+        }
+        if (wm.has("temperament") && wm.get("temperament").isJsonObject()) {
+            wm.add("temperament", sanitizeNumericObject(wm.getAsJsonObject("temperament"), 0.1, 2.0, 12, 32, 512));
+        } else if (wm.has("temperament")) {
+            wm.remove("temperament");
         }
         if (!wm.has("friendState") || !wm.get("friendState").isJsonObject()) {
             JsonObject fs = new JsonObject();
@@ -419,16 +418,146 @@ public final class AgentStateService {
     }
 
     public synchronized void patchDrivesFromJson(String jsonStr) {
-        if (jsonStr == null || jsonStr.isBlank()) return;
-        JsonObject patch = JsonParser.parseString(jsonStr).getAsJsonObject();
-        JsonObject drives = wm.getAsJsonObject("drives");
-        for (Map.Entry<String, JsonElement> entry : patch.entrySet()) {
-            if (entry.getValue().isJsonPrimitive() && entry.getValue().getAsJsonPrimitive().isNumber()) {
-                double val = Math.max(0.0, Math.min(1.0, entry.getValue().getAsDouble()));
-                drives.addProperty(entry.getKey(), Math.round(val * 1000.0) / 1000.0);
+        patchDrivesFromJson(jsonStr, false);
+    }
+
+    public synchronized JsonObject patchDrivesFromJson(String jsonStr, boolean immediate) {
+        JsonObject drives = wm.has("drives") && wm.get("drives").isJsonObject()
+                ? wm.getAsJsonObject("drives").deepCopy()
+                : new JsonObject();
+        if (jsonStr != null && !jsonStr.isBlank()) {
+            if (jsonStr.length() > 4096) {
+                throw new IllegalArgumentException("drives patch exceeds 4096 chars.");
+            }
+            JsonElement parsed;
+            try {
+                parsed = JsonParser.parseString(jsonStr);
+            } catch (Exception e) {
+                throw new IllegalArgumentException("Invalid JSON for drives patch.");
+            }
+            if (parsed == null || !parsed.isJsonObject()) {
+                throw new IllegalArgumentException("drives patch must be a JSON object.");
+            }
+            JsonObject patchObj = parsed.getAsJsonObject();
+            if (patchObj.size() > 64) {
+                throw new IllegalArgumentException("drives patch has too many keys (max 64).");
+            }
+            if (applyBoundedNumericPatch(drives, patchObj, 0.0, 1.0, 16, 32, 1024)) {
+                wm.add("drives", drives);
+                if (immediate) {
+                    saveWmImmediate();
+                } else {
+                    saveWmThrottled();
+                }
             }
         }
-        saveWmThrottled();
+        return drives.deepCopy();
+    }
+
+    public synchronized JsonObject patchTemperamentFromJson(String jsonStr, boolean immediate) {
+        if (jsonStr == null || jsonStr.isBlank()) {
+            throw new IllegalArgumentException("Provide a JSON object for temperament patch.");
+        }
+        if (jsonStr.length() > 4096) {
+            throw new IllegalArgumentException("temperament patch exceeds 4096 chars.");
+        }
+        JsonElement parsed;
+        try {
+            parsed = JsonParser.parseString(jsonStr);
+        } catch (Exception e) {
+            throw new IllegalArgumentException("Invalid JSON for temperament patch.");
+        }
+        if (parsed == null || !parsed.isJsonObject()) {
+            throw new IllegalArgumentException("temperament patch must be a JSON object.");
+        }
+        JsonObject patchObj = parsed.getAsJsonObject();
+        if (patchObj.size() > 48) {
+            throw new IllegalArgumentException("temperament patch has too many keys (max 48).");
+        }
+        JsonObject temp = wm.has("temperament") && wm.get("temperament").isJsonObject()
+                ? wm.getAsJsonObject("temperament").deepCopy()
+                : new JsonObject();
+        if (applyBoundedNumericPatch(temp, patchObj, 0.1, 2.0, 12, 32, 512)) {
+            if (temp.size() == 0) {
+                wm.remove("temperament");
+            } else {
+                wm.add("temperament", temp);
+            }
+            if (immediate) {
+                saveWmImmediate();
+            } else {
+                saveWmThrottled();
+            }
+        }
+        return temp.deepCopy();
+    }
+
+    public synchronized JsonObject getTemperamentCopy() {
+        return (wm.has("temperament") && wm.get("temperament").isJsonObject())
+                ? wm.getAsJsonObject("temperament").deepCopy()
+                : new JsonObject();
+    }
+
+    private static JsonObject sanitizeNumericObject(JsonObject src, double minVal, double maxVal, int maxKeys, int maxKeyLen, int maxUtf8Bytes) {
+        JsonObject out = new JsonObject();
+        if (src == null) return out;
+        applyBoundedNumericPatch(out, src, minVal, maxVal, maxKeys, maxKeyLen, maxUtf8Bytes);
+        return out;
+    }
+
+    private static boolean applyBoundedNumericPatch(
+            JsonObject target,
+            JsonObject patch,
+            double minVal,
+            double maxVal,
+            int maxKeys,
+            int maxKeyLen,
+            int maxUtf8Bytes
+    ) {
+        boolean changed = false;
+        int processed = 0;
+        for (Map.Entry<String, JsonElement> entry : patch.entrySet()) {
+            if (++processed > maxKeys * 4) break;
+            String rawKey = entry.getKey() == null ? "" : entry.getKey().trim();
+            if (rawKey.isEmpty()) continue;
+            String key = rawKey.length() > maxKeyLen ? rawKey.substring(0, maxKeyLen) : rawKey;
+            JsonElement el = entry.getValue();
+            if (el == null || el.isJsonNull()) {
+                if (target.remove(key) != null) changed = true;
+                continue;
+            }
+            if (!el.isJsonPrimitive() || !el.getAsJsonPrimitive().isNumber()) {
+                continue;
+            }
+            double raw;
+            try {
+                raw = el.getAsDouble();
+            } catch (Exception ignored) {
+                continue;
+            }
+            if (!Double.isFinite(raw)) {
+                continue;
+            }
+            double clamped = Math.max(minVal, Math.min(maxVal, raw));
+            double rounded = Math.round(clamped * 1000.0) / 1000.0;
+            JsonElement prev = target.get(key);
+            if (prev == null || !prev.isJsonPrimitive() || !prev.getAsJsonPrimitive().isNumber()
+                    || Double.compare(prev.getAsDouble(), rounded) != 0) {
+                target.addProperty(key, rounded);
+                changed = true;
+            }
+        }
+        while (target.size() > maxKeys) {
+            String oldestKey = target.keySet().iterator().next();
+            target.remove(oldestKey);
+            changed = true;
+        }
+        while (target.size() > 0 && COMPACT_GSON.toJson(target).getBytes(StandardCharsets.UTF_8).length > maxUtf8Bytes) {
+            String oldestKey = target.keySet().iterator().next();
+            target.remove(oldestKey);
+            changed = true;
+        }
+        return changed;
     }
 
     public synchronized void setFriendStateFromJson(String jsonStr) {
@@ -1094,6 +1223,11 @@ public final class AgentStateService {
         b.add("self_goals", getSortedSelfGoalsSnapshotLocked());
         b.add("promises", wm.getAsJsonArray("promises").deepCopy());
         b.add("drives", wm.getAsJsonObject("drives").deepCopy());
+        JsonObject tempObj = wm.has("temperament") && wm.get("temperament").isJsonObject()
+                ? wm.getAsJsonObject("temperament") : null;
+        if (tempObj != null && tempObj.size() > 0) {
+            b.add("temperament", tempObj.deepCopy());
+        }
         b.add("friend_state", wm.getAsJsonObject("friendState").deepCopy());
         JsonObject moodObj = wm.has("mood") && wm.get("mood").isJsonObject() ? wm.getAsJsonObject("mood") : null;
         if (moodObj != null && moodObj.size() > 0) {
@@ -1887,11 +2021,19 @@ public final class AgentStateService {
             }
             return false;
         }
+        int prevSize = arr.size();
         while (arr.size() >= maxCap) {
             arr.remove(0);
         }
         arr.add(norm);
         wm.add("seenBlockIds", arr);
+        long prevTotal = (wm.has("seenBlocksTotal") && wm.get("seenBlocksTotal").isJsonPrimitive()
+                && wm.get("seenBlocksTotal").getAsJsonPrimitive().isNumber())
+                ? wm.get("seenBlocksTotal").getAsLong()
+                : prevSize;
+        wm.addProperty("seenBlocksTotal", Math.max(prevTotal + 1L, arr.size()));
+        wm.addProperty("lastNovelBlock", norm);
+        wm.addProperty("lastNovelBlockAtMs", System.currentTimeMillis());
         saveWmThrottled();
         return true;
     }
@@ -1900,6 +2042,26 @@ public final class AgentStateService {
         return (wm.has("seenBlockIds") && wm.get("seenBlockIds").isJsonArray())
                 ? wm.getAsJsonArray("seenBlockIds").size()
                 : 0;
+    }
+
+    public synchronized long getSeenBlocksTotalCount() {
+        long arrCount = getSeenBlockIdsCount();
+        long stored = (wm.has("seenBlocksTotal") && wm.get("seenBlocksTotal").isJsonPrimitive()
+                && wm.get("seenBlocksTotal").getAsJsonPrimitive().isNumber())
+                ? wm.get("seenBlocksTotal").getAsLong()
+                : 0L;
+        return Math.max(stored, arrCount);
+    }
+
+    public synchronized String getLastNovelBlockId() {
+        return strOr(wm, "lastNovelBlock", "");
+    }
+
+    public synchronized long getLastNovelBlockAtMs() {
+        return (wm.has("lastNovelBlockAtMs") && wm.get("lastNovelBlockAtMs").isJsonPrimitive()
+                && wm.get("lastNovelBlockAtMs").getAsJsonPrimitive().isNumber())
+                ? wm.get("lastNovelBlockAtMs").getAsLong()
+                : 0L;
     }
 
     private record ScoredLtm(JsonObject entry, double score) {}

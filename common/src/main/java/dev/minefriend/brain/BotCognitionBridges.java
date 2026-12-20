@@ -136,6 +136,42 @@ public final class BotCognitionBridges {
             if (st != null) st.patchRelationshipFromJson(json, playerName, false);
         }
 
+        public void patchTemperamentJson(String json) {
+            if (state.readOnlyView) return;
+            AgentStateService st = state.agentState();
+            if (st != null) st.patchTemperamentFromJson(json, false);
+        }
+
+        public String getTemperamentJson() {
+            AgentStateService st = state.agentState();
+            return st != null ? BridgeTickState.COMPACT_GSON.toJson(st.getTemperamentCopy()) : "{}";
+        }
+
+        public long getSeenBlocksTotal() {
+            AgentStateService st = state.agentState();
+            return st != null ? st.getSeenBlocksTotalCount() : 0L;
+        }
+
+        public String getLastNovelBlock() {
+            AgentStateService st = state.agentState();
+            return st != null ? st.getLastNovelBlockId() : "";
+        }
+
+        public long getLastNovelBlockAtMs() {
+            AgentStateService st = state.agentState();
+            return st != null ? st.getLastNovelBlockAtMs() : 0L;
+        }
+
+        public String getSkillStatsSummaryJson() {
+            JsBrainEngine jb = state.jsBrain();
+            return jb != null ? jb.getSkillStatsSummaryJson() : "{}";
+        }
+
+        public String getTaskSourceHistoryJson() {
+            JsBrainEngine jb = state.jsBrain();
+            return jb != null ? jb.getTaskSourceHistoryJson() : "{}";
+        }
+
         public String getScratch(String key) {
             AgentStateService st = state.agentState();
             return st != null ? st.getScratchValue(key) : "null";
@@ -419,17 +455,22 @@ public final class BotCognitionBridges {
             return eb != null && eb.hasActiveWaiter();
         }
 
+        public boolean hadActiveWaiterWithin(int windowSec) {
+            EventBusQueue eb = state.eventBus();
+            return eb != null && eb.hadActiveWaiterWithin(Math.max(0, windowSec) * 1000L);
+        }
+
         public void notifyOnce(String key, String summary, int cooldownSec) {
             publishCognitive("behavior_notice", key, summary, null, cooldownSec);
         }
 
-        public void publishCognitive(String eventType, String key, String summary, String dataJson, int cooldownSec) {
+        public boolean publishCognitive(String eventType, String key, String summary, String dataJson, int cooldownSec) {
             EventBusQueue eb = state.eventBus();
-            if (eb == null) return;
+            if (eb == null) return false;
             long now = System.currentTimeMillis();
             String cooldownKey = eventType + ":" + key;
             Long until = state.notifyCooldowns.get(cooldownKey);
-            if (until != null && now < until) return;
+            if (until != null && now < until) return false;
             if (state.notifyCooldowns.size() > 256) {
                 state.notifyCooldowns.entrySet().removeIf(e -> e.getValue() <= now);
                 if (state.notifyCooldowns.size() > 256) {
@@ -449,6 +490,7 @@ public final class BotCognitionBridges {
             if (!d.has("key") && key != null) d.addProperty("key", key);
             if (!d.has("detail") && summary != null) d.addProperty("detail", summary);
             eb.publish(eventType, summary, d);
+            return true;
         }
 
         public void setLastOutcomeJson(String json) {

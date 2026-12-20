@@ -518,7 +518,7 @@ public final class CompanionPerceptionMonitor {
     ) {
         if (bot == null || agentState == null || eventBus == null) return;
         boolean baseline = novelBlockBaselineRemaining > 0;
-        if (!baseline && !eventBus.hasActiveWaiter()) {
+        if (!baseline && !eventBus.hadActiveWaiterWithin(90_000L)) {
             return;
         }
         long phaseShiftMs = Math.abs((companionKey == null ? "" : companionKey).hashCode() % 60) * 50L;
@@ -601,7 +601,9 @@ public final class CompanionPerceptionMonitor {
             novelBlockBaselineRemaining--;
             return;
         }
-        if (!newlySeen.isEmpty() && (nowMs - lastNovelBlockEventMs) >= 45_000L) {
+        if (!newlySeen.isEmpty()
+                && eventBus.hadActiveWaiterWithin(90_000L)
+                && (nowMs - lastNovelBlockEventMs) >= 45_000L) {
             lastNovelBlockEventMs = nowMs;
             JsonArray arr = new JsonArray();
             List<String> ids = new ArrayList<>();

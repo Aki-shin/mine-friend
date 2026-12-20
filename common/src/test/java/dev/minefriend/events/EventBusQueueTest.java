@@ -413,4 +413,38 @@ class EventBusQueueTest {
         List<GameEvent> brain = bus.waitForEventsBatch("brain", 50, Set.of());
         assertEquals(2, brain.size());
     }
+
+    @Test
+    void filteredCursorIgnoresUnsubscribedDropsAndReportsFilteredOutTypesOnce() throws Exception {
+        EventBusQueue bus = new EventBusQueue();
+        assertFalse(bus.hadActiveWaiterWithin(1000L));
+
+        // Publish unsubscribed event types while cursor subscribes only to "chat_message"
+        bus.publish("peripheral_sight", "saw cow", new JsonObject());
+        bus.publish("peripheral_sight", "saw sheep", new JsonObject());
+        JsonObject excluded = new JsonObject();
+        excluded.addProperty("exclude_cursor", "brain");
+        bus.publish("internal_signal", "self echo", excluded);
+
+        EventBusQueue.WaitBatchResult t1 = bus.waitForEventsBatchDetailed("brain", 10, Set.of("chat_message"));
+        assertTrue(t1.events().isEmpty());
+        assertEquals(2, t1.filteredOutTypes().get("peripheral_sight"));
+        assertFalse(t1.filteredOutTypes().containsKey("internal_signal"), "exclude_cursor events must not appear in filtered_out_types");
+        assertTrue(bus.hadActiveWaiterWithin(5000L));
+
+        // Second timeout with no new events must NOT re-report already-reported filtered types
+        EventBusQueue.WaitBatchResult t2 = bus.waitForEventsBatchDetailed("brain", 10, Set.of("chat_message"));
+        assertTrue(t2.filteredOutTypes().isEmpty());
+
+        // Expiring unsubscribed peripheral_sight must NOT inflate droppedSinceLastWait for filtered "brain"
+        bus.purgeStaleForTest(System.currentTimeMillis() + 370_000L);
+        EventBusQueue.WaitBatchResult afterExpire = bus.waitForEventsBatchDetailed("brain", 10, Set.of("chat_message"));
+        assertEquals(0, afterExpire.droppedSinceLastWait());
+
+        // Expiring subscribed chat_message MUST increment droppedSinceLastWait
+        bus.publish("chat_message", "missed msg", new JsonObject());
+        bus.purgeStaleForTest(System.currentTimeMillis() + 700_000L);
+        EventBusQueue.WaitBatchResult afterSubExpire = bus.waitForEventsBatchDetailed("brain", 10, Set.of("chat_message"));
+        assertEquals(1, afterSubExpire.droppedSinceLastWait());
+    }
 }

@@ -22,6 +22,7 @@ import net.minecraft.world.inventory.MerchantMenu;
 import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.item.ProjectileWeaponItem;
 import net.minecraft.world.item.component.WritableBookContent;
 import net.minecraft.world.item.component.WrittenBookContent;
@@ -86,17 +87,35 @@ public final class BotSensorsApi {
         return state.level != null ? state.level.getGameTime() : 0L;
     }
 
+    public boolean hasSkyLight() {
+        return state.level != null && state.level.dimensionType().hasSkyLight();
+    }
+
+    public boolean hasFixedTime() {
+        return state.level != null && state.level.dimensionType().hasFixedTime();
+    }
+
+    public boolean hasCeiling() {
+        return state.level != null && state.level.dimensionType().hasCeiling();
+    }
+
     public boolean isNight() {
+        if (!hasSkyLight() || hasFixedTime()) return false;
         long t = getDayTime();
         return t >= 13000L && t <= 23000L;
     }
 
     public boolean isRaining() {
-        return state.level != null && state.level.isRaining();
+        return hasSkyLight() && !hasCeiling() && state.level != null && state.level.isRaining();
+    }
+
+    public boolean isRainingAt(int x, int y, int z) {
+        if (!hasSkyLight() || hasCeiling() || state.level == null || !vision.canSenseBlockAt(x, y, z)) return false;
+        return state.level.isRainingAt(new BlockPos(x, y, z));
     }
 
     public boolean isThundering() {
-        return state.level != null && state.level.isThundering();
+        return hasSkyLight() && !hasCeiling() && state.level != null && state.level.isThundering();
     }
 
     public boolean isLoaded(int x, int z) {
@@ -639,13 +658,15 @@ public final class BotSensorsApi {
     }
 
     public BotHardwareBridge.ContainerSlotLayoutView[] getContainerSlotLayout() {
+        return getContainerSlotLayout(null);
+    }
+
+    public BotHardwareBridge.ContainerSlotLayoutView[] getContainerSlotLayout(String probeItemId) {
         if (state.player == null || state.player.containerMenu == null) {
             return new BotHardwareBridge.ContainerSlotLayoutView[0];
         }
         var menu = state.player.containerMenu;
-        ItemStack carried = menu.getCarried();
-        ItemStack mainHand = state.player.getMainHandItem();
-        ItemStack probe = (carried != null && !carried.isEmpty()) ? carried : mainHand;
+        java.util.List<ItemStack> probes = resolveContainerMayPlaceProbes(menu, probeItemId);
 
         var slots = menu.slots;
         BotHardwareBridge.ContainerSlotLayoutView[] out = new BotHardwareBridge.ContainerSlotLayoutView[slots.size()];
@@ -664,8 +685,11 @@ public final class BotSensorsApi {
             try { maxStack = sl.getMaxStackSize(); } catch (Throwable ignored) {}
             try { mayPickup = sl.mayPickup(state.player); } catch (Throwable ignored) {}
             try {
-                if (probe != null && !probe.isEmpty()) {
-                    mayPlace = sl.mayPlace(probe.copy());
+                for (ItemStack sample : probes) {
+                    if (sample != null && !sample.isEmpty() && sl.mayPlace(sample.copy())) {
+                        mayPlace = true;
+                        break;
+                    }
                 }
             } catch (Throwable ignored) {}
             try { active = sl.isActive(); } catch (Throwable ignored) {}
@@ -688,6 +712,59 @@ public final class BotSensorsApi {
             );
         }
         return out;
+    }
+
+    private java.util.List<ItemStack> resolveContainerMayPlaceProbes(net.minecraft.world.inventory.AbstractContainerMenu menu, String probeItemId) {
+        java.util.List<ItemStack> probes = new java.util.ArrayList<>(16);
+        if (probeItemId != null && !probeItemId.isBlank()) {
+            ResourceLocation rl = ResourceLocation.tryParse(probeItemId.trim());
+            if (rl != null) {
+                var opt = BuiltInRegistries.ITEM.getOptional(rl);
+                if (opt.isPresent() && opt.get() != Items.AIR) {
+                    probes.add(new ItemStack(opt.get()));
+                }
+            }
+            return probes;
+        }
+        ItemStack carried = menu.getCarried();
+        if (carried != null && !carried.isEmpty()) {
+            probes.add(carried);
+            return probes;
+        }
+        java.util.Set<Item> seen = new java.util.HashSet<>();
+        ItemStack mainHand = state.player.getMainHandItem();
+        if (mainHand != null && !mainHand.isEmpty() && seen.add(mainHand.getItem())) {
+            probes.add(mainHand);
+        }
+        Inventory inv = state.player.getInventory();
+        for (int i = 0; i < inv.getContainerSize() && probes.size() < 36; i++) {
+            ItemStack st = inv.getItem(i);
+            if (st != null && !st.isEmpty() && seen.add(st.getItem())) {
+                probes.add(st);
+            }
+        }
+        if (probes.isEmpty()) {
+            // Empty-inventory structural fallback solely to distinguish open storage slots from ResultSlot/output-only slots.
+            probes.add(new ItemStack(Items.STONE));
+        }
+        return probes;
+    }
+
+    public boolean canPlaceItemId(int containerSlotIndex, String itemId) {
+        if (state.player == null || state.player.containerMenu == null || itemId == null || itemId.isBlank()) {
+            return false;
+        }
+        var slots = state.player.containerMenu.slots;
+        if (containerSlotIndex < 0 || containerSlotIndex >= slots.size()) return false;
+        ResourceLocation rl = ResourceLocation.tryParse(itemId.trim());
+        if (rl == null) return false;
+        var opt = BuiltInRegistries.ITEM.getOptional(rl);
+        if (opt.isEmpty() || opt.get() == Items.AIR) return false;
+        try {
+            return slots.get(containerSlotIndex).mayPlace(new ItemStack(opt.get()));
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     public boolean canPlaceInContainerSlot(int containerSlotIndex, int playerInvSlot) {

@@ -1116,4 +1116,70 @@ class JsBrainAndDefaultLibraryTest {
             engine.shutdown();
         }
     }
+
+    @Test
+    void optionALivingMindEmitsSoloInternalPulseAndMigratesLegacyDrives(@TempDir Path tmp) throws Exception {
+        MineFriendConfig cfg = MineFriendConfig.load(tmp.resolve("bot_option_a"));
+        Path ws = cfg.getBaseDir();
+        DefaultBrainLibrary.ensureUnpacked(ws);
+        SkillPackService.installPack(ws, SkillPackService.PACK_LIVING_MIND, null, true);
+
+        EventBusQueue bus = new EventBusQueue();
+        AgentStateService state = new AgentStateService(ws);
+        state.patchDrivesFromJson("{\"curiosity\":0.9,\"boredom\":0.8,\"social_affinity\":0.5}", true);
+        // Set idle timestamps in scratchpad so social_noticer triggers immediately without waiting 45s
+        state.setScratchValue("lm_drives_last_gt", "0");
+        state.setScratchValue("lm_impulse_last_ms", "0");
+        state.setScratchValue("lm_cruise_streak", "2");
+        state.patchTemperamentFromJson("{\"exploration\":1.6,\"autonomy\":1.2}", true);
+
+        WorldMapService map = new WorldMapService(ws);
+        JsBrainEngine engine = new JsBrainEngine(cfg, bus);
+        try {
+            engine.setAgentStateService(state);
+            BotHardwareBridge bridge = new BotHardwareBridge(null, null, state, bus, engine, map, null);
+
+            // Activate kernel & run living_drives directly via module
+            JsonObject drvParams = new JsonObject();
+            drvParams.addProperty("disableBodyReflexes", true);
+            drvParams.addProperty("module", "cognition/living_drives");
+            engine.activateBehavior("behaviors/kernel", false, drvParams);
+            engine.tick(bridge);
+
+            JsonObject drives = state.readAll().getAsJsonObject("wm").getAsJsonObject("drives");
+            assertFalse(drives.has("curiosity"), "Legacy curiosity key must be migrated away");
+            assertFalse(drives.has("boredom"), "Legacy boredom key must be migrated away");
+            assertFalse(drives.has("social_affinity"), "Legacy social_affinity key must be migrated away");
+            assertTrue(drives.has("autonomy"));
+            assertTrue(drives.has("competence"));
+            assertTrue(drives.has("relatedness"));
+            assertTrue(drives.has("exploration"));
+            assertTrue(drives.has("vitality"));
+
+            // Make a waiter active recently so hadActiveWaiterWithin(90) passes
+            assertTrue(bus.waitForEventsBatch("sensory", 5, Set.of("internal_pulse")).isEmpty());
+            // Run social_noticer while solo (no friend) and verify internal_pulse fires even at max cruise streak (NO AFK kill-switch!)
+            JsonObject pulseParams = new JsonObject();
+            pulseParams.addProperty("disableBodyReflexes", true);
+            pulseParams.addProperty("module", "cognition/social_noticer");
+            // Force idle age >= 45 via a backdated activity timestamp isn't public, so use a biome shift
+            state.setScratchValue("lm_noted_place", "\"minecraft:the_nether|minecraft:basalt_deltas\"");
+            engine.setActiveParams(pulseParams);
+            engine.tick(bridge);
+
+            List<GameEvent> pulses = bus.waitForEventsBatch("sensory", 20, Set.of("internal_pulse"));
+            assertEquals(1, pulses.size(), "Option A social_noticer must emit internal_pulse even when solo at cruise streak 2");
+            JsonObject data = pulses.get(0).getData();
+            assertFalse(data.get("audience_present").getAsBoolean());
+            assertTrue(!"relatedness".equals(data.get("dominant_need").getAsString()),
+                    "Solo dominant_need must exclude relatedness, got: " + data);
+
+            // Verify body_reflexes ambient glance runs cleanly in passive mode without error
+            engine.activateBehavior("behaviors/kernel", false, new JsonObject());
+            engine.tick(bridge);
+            assertEquals("kernel/idle", engine.getActiveBranchName());
+        } finally {
+            engine.shutdown();
+        }
+    }
 }

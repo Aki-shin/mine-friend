@@ -40,18 +40,19 @@ public final class EventBusQueue {
     private static final class CursorState {
         long defaultFloorSeq = 0L;
         final Map<String, Long> lastSeqByType = new LinkedHashMap<>();
-        long lastSeenDroppedCount;
+        final Map<String, Integer> unseenDroppedByType = new LinkedHashMap<>();
+        long lastReportedFilteredSeq = 0L;
 
-        CursorState(long initialDroppedCount) {
-            this.lastSeenDroppedCount = initialDroppedCount;
+        CursorState() {
         }
     }
 
-    private record BatchReadResult(List<GameEvent> events, boolean morePending) {}
+    private record BatchReadResult(List<GameEvent> events, boolean morePending, long lastScannedId) {}
 
     private final AtomicLong seq = new AtomicLong(0);
     private final AtomicLong activitySeq = new AtomicLong(0);
     private final java.util.concurrent.atomic.AtomicInteger activeWaiterCount = new java.util.concurrent.atomic.AtomicInteger(0);
+    private volatile long lastWaiterSeenMs = 0L;
     private final ReentrantLock lock = new ReentrantLock();
     private final Condition eventArrived = lock.newCondition();
     private final Deque<TimestampedEvent> pendingEvents = new ArrayDeque<>();
@@ -81,10 +82,15 @@ public final class EventBusQueue {
             List<GameEvent> events,
             boolean superseded,
             boolean morePending,
-            int droppedSinceLastWait
+            int droppedSinceLastWait,
+            Map<String, Integer> filteredOutTypes
     ) {
         public WaitBatchResult(List<GameEvent> events, boolean superseded) {
-            this(events, superseded, false, 0);
+            this(events, superseded, false, 0, Map.of());
+        }
+
+        public WaitBatchResult(List<GameEvent> events, boolean superseded, boolean morePending, int droppedSinceLastWait) {
+            this(events, superseded, morePending, droppedSinceLastWait, Map.of());
         }
     }
 
@@ -204,12 +210,17 @@ public final class EventBusQueue {
                 }
             }
         }
+        TimestampedEvent removed = null;
         if (victim != null) {
             pendingEvents.remove(victim);
+            removed = victim;
         } else {
-            pendingEvents.pollFirst();
+            removed = pendingEvents.pollFirst();
         }
-        droppedEventCount++;
+        if (removed != null) {
+            recordPerCursorDropLocked(removed);
+            droppedEventCount++;
+        }
     }
 
     private void enforceAudioRamBoundLocked() {
@@ -384,31 +395,44 @@ public final class EventBusQueue {
      */
     public WaitBatchResult waitForEventsBatchDetailed(String rawCursor, long timeoutMs, Set<String> allowedTypes) throws InterruptedException {
         String cursor = (rawCursor == null || rawCursor.isBlank()) ? "default" : rawCursor.trim();
+        Set<String> normalizedAllowed = (allowedTypes == null || allowedTypes.isEmpty())
+                ? Set.of()
+                : Set.copyOf(allowedTypes);
+        boolean unfiltered = normalizedAllowed.isEmpty();
         long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(Math.max(0, timeoutMs));
         activeWaiterCount.incrementAndGet();
+        this.lastWaiterSeenMs = System.currentTimeMillis();
         lock.lock();
         long myGen = -1L;
         try {
             myGen = ++waiterGenSeq;
             activeWaiterGenByCursor.put(cursor, myGen);
-            if (!cursorStates.containsKey(cursor)) {
-                cursorStates.put(cursor, new CursorState(droppedEventCount));
+            CursorState cs = cursorStates.get(cursor);
+            if (cs == null) {
+                cs = new CursorState();
+                cursorStates.put(cursor, cs);
             }
             eventArrived.signalAll();
             while (true) {
                 if (!Long.valueOf(myGen).equals(activeWaiterGenByCursor.get(cursor))) {
-                    return new WaitBatchResult(List.of(), true, false, 0);
+                    return new WaitBatchResult(List.of(), true, false, 0, Map.of());
                 }
                 purgeStaleLocked(System.currentTimeMillis());
-                BatchReadResult batchRes = readMatchingForCursorLocked(cursor, allowedTypes);
+                BatchReadResult batchRes = readMatchingForCursorLocked(cursor, normalizedAllowed);
                 if (!batchRes.events().isEmpty()) {
-                    int dropped = consumeDroppedDeltaLocked(cursor);
-                    return new WaitBatchResult(batchRes.events(), false, batchRes.morePending(), dropped);
+                    if (!unfiltered && !batchRes.morePending()) {
+                        cs.lastReportedFilteredSeq = Math.max(cs.lastReportedFilteredSeq, batchRes.lastScannedId());
+                    }
+                    int dropped = consumeDroppedDeltaLocked(cursor, normalizedAllowed);
+                    return new WaitBatchResult(batchRes.events(), false, batchRes.morePending(), dropped, Map.of());
                 }
                 long remaining = deadlineNanos - System.nanoTime();
                 if (remaining <= 0L) {
-                    int dropped = consumeDroppedDeltaLocked(cursor);
-                    return new WaitBatchResult(List.of(), false, false, dropped);
+                    Map<String, Integer> filteredOut = unfiltered
+                            ? Map.of()
+                            : collectFilteredOutTypesLocked(cursor, normalizedAllowed);
+                    int dropped = consumeDroppedDeltaLocked(cursor, normalizedAllowed);
+                    return new WaitBatchResult(List.of(), false, false, dropped, filteredOut);
                 }
                 eventArrived.awaitNanos(remaining);
             }
@@ -417,12 +441,21 @@ public final class EventBusQueue {
                 activeWaiterGenByCursor.remove(cursor, myGen);
             }
             lock.unlock();
+            this.lastWaiterSeenMs = System.currentTimeMillis();
             activeWaiterCount.decrementAndGet();
         }
     }
 
     public boolean hasActiveWaiter() {
         return activeWaiterCount.get() > 0;
+    }
+
+    public boolean hadActiveWaiterWithin(long windowMs) {
+        if (activeWaiterCount.get() > 0) {
+            return true;
+        }
+        long last = this.lastWaiterSeenMs;
+        return last > 0L && (System.currentTimeMillis() - last) <= Math.max(0L, windowMs);
     }
 
     void purgeStaleForTest(long nowMs) {
@@ -434,11 +467,93 @@ public final class EventBusQueue {
         }
     }
 
-    private int consumeDroppedDeltaLocked(String cursor) {
-        CursorState state = cursorStates.computeIfAbsent(cursor, k -> new CursorState(droppedEventCount));
-        long delta = Math.max(0L, droppedEventCount - state.lastSeenDroppedCount);
-        state.lastSeenDroppedCount = droppedEventCount;
-        return (int) Math.min(Integer.MAX_VALUE, delta);
+    private void recordPerCursorDropLocked(TimestampedEvent te) {
+        if (te == null || te.event == null || cursorStates.isEmpty()) return;
+        long id = te.event.getId();
+        String type = te.event.getType();
+        for (Map.Entry<String, CursorState> entry : cursorStates.entrySet()) {
+            CursorState cs = entry.getValue();
+            if (cs == null) continue;
+            if (isExcludedForCursor(te.event, entry.getKey())) continue;
+            long floor = Math.max(cs.defaultFloorSeq, cs.lastSeqByType.getOrDefault(type, 0L));
+            if (id > floor) {
+                if (cs.unseenDroppedByType.size() >= 64 && !cs.unseenDroppedByType.containsKey(type)) {
+                    String evictKey = null;
+                    for (String k : cs.unseenDroppedByType.keySet()) {
+                        if (!CRITICAL_EVENT_TYPES.contains(k)) {
+                            evictKey = k;
+                            break;
+                        }
+                    }
+                    if (evictKey != null) {
+                        cs.unseenDroppedByType.remove(evictKey);
+                    } else if (!CRITICAL_EVENT_TYPES.contains(type)) {
+                        continue;
+                    }
+                }
+                cs.unseenDroppedByType.merge(type, 1, Integer::sum);
+            }
+        }
+    }
+
+    private int consumeDroppedDeltaLocked(String cursor, Set<String> allowedTypes) {
+        CursorState state = cursorStates.get(cursor);
+        if (state == null) {
+            state = new CursorState();
+            cursorStates.put(cursor, state);
+            return 0;
+        }
+        if (state.unseenDroppedByType.isEmpty()) {
+            return 0;
+        }
+        int delta = 0;
+        if (allowedTypes == null || allowedTypes.isEmpty()) {
+            for (int v : state.unseenDroppedByType.values()) {
+                delta += v;
+            }
+            state.unseenDroppedByType.clear();
+        } else {
+            Iterator<Map.Entry<String, Integer>> it = state.unseenDroppedByType.entrySet().iterator();
+            while (it.hasNext()) {
+                Map.Entry<String, Integer> e = it.next();
+                if (allowedTypes.contains(e.getKey())) {
+                    delta += e.getValue();
+                    it.remove();
+                }
+            }
+        }
+        return delta;
+    }
+
+    private Map<String, Integer> collectFilteredOutTypesLocked(String cursor, Set<String> allowedTypes) {
+        if (pendingEvents.isEmpty() || allowedTypes == null || allowedTypes.isEmpty()) {
+            return Map.of();
+        }
+        CursorState state = cursorStates.get(cursor);
+        if (state == null) {
+            state = new CursorState();
+            cursorStates.put(cursor, state);
+        }
+        Map<String, Integer> counts = null;
+        long maxScannedId = state.lastReportedFilteredSeq;
+        for (TimestampedEvent te : pendingEvents) {
+            long id = te.event.getId();
+            if (id > maxScannedId) {
+                maxScannedId = id;
+            }
+            String type = te.event.getType();
+            if (allowedTypes.contains(type)) continue;
+            long floor = Math.max(state.defaultFloorSeq, state.lastSeqByType.getOrDefault(type, 0L));
+            long minId = Math.max(floor, state.lastReportedFilteredSeq);
+            if (id <= minId) continue;
+            if (isExcludedForCursor(te.event, cursor)) continue;
+            if (counts == null) {
+                counts = new LinkedHashMap<>();
+            }
+            counts.merge(type, 1, Integer::sum);
+        }
+        state.lastReportedFilteredSeq = Math.max(state.lastReportedFilteredSeq, maxScannedId);
+        return counts != null ? counts : Map.of();
     }
 
     private void purgeStaleLocked(long nowMs) {
@@ -450,6 +565,7 @@ public final class EventBusQueue {
             long ttl = critical ? CRITICAL_STALE_EVENT_TTL_MS : STALE_EVENT_TTL_MS;
             if (age > ttl) {
                 it.remove();
+                recordPerCursorDropLocked(te);
                 droppedEventCount++;
             }
         }
@@ -457,7 +573,7 @@ public final class EventBusQueue {
 
     private BatchReadResult readMatchingForCursorLocked(String cursor, Set<String> allowedTypes) {
         if (pendingEvents.isEmpty()) {
-            return new BatchReadResult(List.of(), false);
+            return new BatchReadResult(List.of(), false, 0L);
         }
         long oldestPendingId = pendingEvents.peekFirst().event.getId();
         long maxScannedId = pendingEvents.peekLast().event.getId();
@@ -466,14 +582,21 @@ public final class EventBusQueue {
 
         List<GameEvent> matched = new ArrayList<>();
         boolean morePending = false;
+        long lastScannedId = 0L;
         for (TimestampedEvent te : pendingEvents) {
             long id = te.event.getId();
             String type = te.event.getType();
             long floor = state == null
                     ? 0L
                     : Math.max(state.defaultFloorSeq, state.lastSeqByType.getOrDefault(type, 0L));
-            if (id <= floor) continue;
-            if (isExcludedForCursor(te.event, cursor)) continue;
+            if (id <= floor) {
+                if (id > lastScannedId) lastScannedId = id;
+                continue;
+            }
+            if (isExcludedForCursor(te.event, cursor)) {
+                if (id > lastScannedId) lastScannedId = id;
+                continue;
+            }
             if (unfiltered || allowedTypes.contains(type)) {
                 if (matched.size() >= MAX_BATCH_EVENTS) {
                     morePending = true;
@@ -481,10 +604,11 @@ public final class EventBusQueue {
                 }
                 matched.add(te.event);
             }
+            if (id > lastScannedId) lastScannedId = id;
         }
         if (!matched.isEmpty()) {
             if (state == null) {
-                state = new CursorState(droppedEventCount);
+                state = new CursorState();
                 cursorStates.put(cursor, state);
             }
             if (unfiltered) {
@@ -499,7 +623,7 @@ public final class EventBusQueue {
             }
             state.lastSeqByType.values().removeIf(v -> v < oldestPendingId);
         }
-        return new BatchReadResult(matched, morePending);
+        return new BatchReadResult(matched, morePending, morePending ? lastScannedId : maxScannedId);
     }
 
     private static boolean isExcludedForCursor(GameEvent event, String cursor) {

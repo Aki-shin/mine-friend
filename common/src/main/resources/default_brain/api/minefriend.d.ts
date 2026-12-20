@@ -303,6 +303,7 @@ export interface QueuedTaskView {
   readonly params: any;
   readonly label: string;
   readonly priority: string;
+  readonly source: "self" | "friend" | "system";
   readonly interruptible: boolean;
   readonly enqueuedAtMs: number;
 }
@@ -316,7 +317,7 @@ export interface TaskQueueReadOnlyApi {
 export interface TaskQueueApi extends TaskQueueReadOnlyApi {
   completeCurrent(outcome?: any): boolean;
   failCurrent(reason?: string): boolean;
-  push(task: { id?: string; module: string; params?: any; label?: string; priority?: string; interruptible?: boolean; front?: boolean }): boolean;
+  push(task: { id?: string; module: string; params?: any; label?: string; priority?: string; source?: "self" | "friend" | "system"; interruptible?: boolean; front?: boolean }): boolean;
 }
 
 export interface MotorNavigatorApi {
@@ -649,7 +650,11 @@ export interface BotContext {
     readonly raining: boolean;
     readonly thundering: boolean;
     getGameTime(): number;
+    hasSkyLight(): boolean;
+    hasFixedTime(): boolean;
+    hasCeiling(): boolean;
     isRaining(): boolean;
+    isRainingAt(x: number, y: number, z: number): boolean;
     isThundering(): boolean;
     isLoaded(x: number, z: number): boolean;
     /** Returns the standable feet Y coordinate directly above the highest solid non-leaf block at (x, z). */
@@ -703,7 +708,9 @@ export interface BotContext {
     scanEntities(filterOrCategory: string, maxDist: number, requireLos: boolean, maxResults: number): EntityView[];
     getInventorySlots(): SlotView[];
     getContainerSlots(): SlotView[];
-    getContainerSlotLayout(): ContainerSlotLayoutView[];
+    /** Returns slot layout with `mayPlace` probed against `probeItemId` (if provided), carried stack, up to 36 distinct inventory items, or `minecraft:stone` solely when inventory is empty. */
+    getContainerSlotLayout(probeItemId?: string): ContainerSlotLayoutView[];
+    canPlaceItemId(containerSlotIndex: number, itemId: string): boolean;
     canPlaceInContainerSlot(containerSlotIndex: number, playerInvSlot: number): boolean;
     getContainerSize(): number;
     getContainerType(): string;
@@ -780,7 +787,14 @@ export interface BotContext {
     getWm(): any;
     setIntention(obj: any): void;
     patchIntentionStatus(status: string, reason: string): void;
-    patchDrives(obj: { [key: string]: number }): void;
+    patchDrives(obj: { [key: string]: number | null }): void;
+    patchTemperament(objOrJson: { [key: string]: number | null } | string): void;
+    getTemperament(): { [key: string]: number };
+    getSeenBlocksTotal(): number;
+    getLastNovelBlock(): string;
+    getLastNovelBlockAtMs(): number;
+    getSkillStatsSummary(): any;
+    getTaskSourceHistory(): any;
     setFriendState(obj: any): void;
     patchMood(objOrJson: { [key: string]: any } | string): void;
     /** Patches legacy `WM.relationship` (or `WM.relationships[playerName]` when `playerName` is passed, mirrored with legacy for primary friend). */
@@ -796,11 +810,12 @@ export interface BotContext {
     getRepeatedActivity(): { readonly text: string; readonly count: number; readonly ageMs: number };
     clearRepeatedActivity(): void;
     notifyOnce(key: string, summary: string, cooldownSec: number): void;
-    publishCognitive(eventType: string, key: string, summary: string, dataObjOrJson: any, cooldownSec: number): void;
+    publishCognitive(eventType: string, key: string, summary: string, dataObjOrJson: any, cooldownSec: number): boolean;
     reportOutcome(dataObjOrJson: any): void;
     consumeOutcome(maxAgeMs?: number): any | null;
     getActionTelemetry(): ActionTelemetryView;
     hasActiveWaiter(): boolean;
+    hadActiveWaiterWithin(windowSec: number): boolean;
   };
   /** Optional `motor/*.js` helpers (null in clean `tabula_rasa` profile until agent writes them or installs a Skill Pack). */
   readonly motor: {

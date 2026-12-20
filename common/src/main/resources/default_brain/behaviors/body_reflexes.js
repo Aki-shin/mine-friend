@@ -4,6 +4,11 @@ var SAFE_DIRS = [
   [1, 0], [-1, 0], [0, 1], [0, -1],
   [1, 1], [1, -1], [-1, 1], [-1, -1]
 ];
+var ambientTick = 0;
+var nextGlanceTick = 55;
+var glanceUntilTick = 0;
+var glanceYawDeg = 0;
+var glancePitchDeg = 0;
 
 function numOr(v, def) {
   return (v === undefined || v === null || isNaN(Number(v))) ? def : Number(v);
@@ -88,11 +93,39 @@ module.exports = {
       }
     }
 
-    // 4. Passive living glance toward visible nearby friend (returns FAILURE so kernel/idle & living-mind stay intact!)
-    if (qSize === 0 && !ctx.self.usingItem && !ctx.self.isListening && !ctx.self.isGestureActive) {
+    // 4. Passive living glance (returns FAILURE so kernel/idle & living-mind stay intact!)
+    var isAmbientEligible = qSize === 0
+      && !!ctx.self.passiveBranch
+      && !(params && params.module)
+      && !ctx.self.sleeping
+      && !ctx.self.externalContainerOpen
+      && !ctx.self.usingItem
+      && !ctx.self.isListening
+      && !ctx.self.isGestureActive;
+    if (isAmbientEligible) {
       var f = ctx.friend;
-      if (f && f.present && f.sameDimension && f.visible && numOr(f.distance, 999) <= 14.0) {
+      var friendDist = f ? numOr(f.distance, -1) : -1;
+      if (f && f.present && f.sameDimension && f.visible && friendDist >= 0 && friendDist <= 14.0) {
         ctx.raw.lookAt(Number(f.x), Number(f.y) + 1.55, Number(f.z), 10.0);
+      } else if (ctx.raw && typeof ctx.raw.lookAt === "function") {
+        ambientTick++;
+        if (ambientTick >= nextGlanceTick) {
+          var baseYaw = numOr(ctx.self.yaw, 0);
+          var seed = (ambientTick * 37 + Math.floor(numOr(ctx.self.x, 0) * 13) + Math.floor(numOr(ctx.self.z, 0) * 17)) & 255;
+          glanceYawDeg = baseYaw + ((seed % 71) - 35);
+          glancePitchDeg = ((seed % 21) - 8);
+          glanceUntilTick = ambientTick + 12;
+          nextGlanceTick = ambientTick + 55 + (seed % 36);
+        }
+        if (ambientTick <= glanceUntilTick) {
+          var yawRad = (glanceYawDeg + 90.0) * (Math.PI / 180.0);
+          var pitchRad = -glancePitchDeg * (Math.PI / 180.0);
+          var dist = 6.0;
+          var tx = numOr(ctx.self.x, 0) + Math.cos(yawRad) * Math.cos(pitchRad) * dist;
+          var ty = numOr(ctx.self.y, 64) + 1.5 + Math.sin(pitchRad) * dist;
+          var tz = numOr(ctx.self.z, 0) + Math.sin(yawRad) * Math.cos(pitchRad) * dist;
+          ctx.raw.lookAt(tx, ty, tz, 6.0);
+        }
       }
     }
     return "FAILURE";

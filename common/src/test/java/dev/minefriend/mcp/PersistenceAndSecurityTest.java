@@ -643,6 +643,98 @@ class PersistenceAndSecurityTest {
     }
 
     @Test
+    void v381McpMaxWaitTemperamentDrivesRollingStatsAndTaskSource(@TempDir Path rootDir) throws Exception {
+        // 1. mcpMaxWaitSec default, clamping, and MCP lockout
+        MineFriendConfig cfg = MineFriendConfig.load(rootDir);
+        assertEquals(55, cfg.getMcpMaxWaitSec());
+        cfg.setMcpMaxWaitSec(1);
+        assertEquals(5, cfg.getMcpMaxWaitSec());
+        cfg.setMcpMaxWaitSec(999);
+        assertEquals(300, cfg.getMcpMaxWaitSec());
+        cfg.setMcpMaxWaitSec(0);
+        assertEquals(55, cfg.getMcpMaxWaitSec());
+
+        McpMemoryAndConnectionTools connTools = new McpMemoryAndConnectionTools(null, null);
+        for (String key : java.util.List.of("mcp_max_wait_sec", "mcpMaxWaitSec")) {
+            JsonObject arg = new JsonObject();
+            arg.addProperty("action", "configure");
+            arg.addProperty(key, 200);
+            JsonObject res = connTools.callManageConnection("sid", arg);
+            assertTrue(res.has("isError") && res.get("isError").getAsBoolean(),
+                    "Expected rejection for " + key + ", got: " + res);
+        }
+
+        // 2. AgentStateService drives NaN/Infinity safety, null deletion, bounds, and temperament omission
+        Path ws = cfg.getBaseDir();
+        AgentStateService st = new AgentStateService(ws);
+        assertFalse(st.buildCognitiveBottleneckJson(4).has("temperament"),
+                "Empty temperament must be omitted from cognitive_bottleneck");
+
+        JsonObject dUpdated = st.patchDrivesFromJson(
+                "{\"autonomy\":0.82,\"legacy\":0.5,\"over\":2.5,\"under\":-1.0,\"bad\":\"str\"}", true);
+        assertEquals(0.82, dUpdated.get("autonomy").getAsDouble(), 0.001);
+        assertEquals(1.0, dUpdated.get("over").getAsDouble(), 0.001);
+        assertEquals(0.0, dUpdated.get("under").getAsDouble(), 0.001);
+        assertFalse(dUpdated.has("bad"));
+        JsonObject dDel = st.patchDrivesFromJson("{\"legacy\":null}", true);
+        assertFalse(dDel.has("legacy"));
+
+        // Non-finite numbers passed directly into patchDrivesFromJson must be ignored and never break GSON serialization
+        st.patchDrivesFromJson("{\"autonomy\":1e500}", true);
+        assertEquals(0.82, st.readAll().getAsJsonObject("wm").getAsJsonObject("drives").get("autonomy").getAsDouble(), 0.001);
+
+        JsonObject tUpdated = st.patchTemperamentFromJson("{\"exploration\":1.6,\"low\":0.01,\"high\":5.0,\"rm\":1.0}", true);
+        assertEquals(1.6, tUpdated.get("exploration").getAsDouble(), 0.001);
+        assertEquals(0.1, tUpdated.get("low").getAsDouble(), 0.001);
+        assertEquals(2.0, tUpdated.get("high").getAsDouble(), 0.001);
+        assertTrue(st.buildCognitiveBottleneckJson(4).has("temperament"));
+        JsonObject tDel = st.patchTemperamentFromJson("{\"rm\":null}", true);
+        assertFalse(tDel.has("rm"));
+
+        // 3. Monotonic seenBlocksTotal past LRU cap
+        for (int i = 0; i < 5; i++) {
+            assertTrue(st.markSeenBlockIdIfNew("mod:block_" + i, 3));
+        }
+        assertEquals(3, st.getSeenBlockIdsCount());
+        assertEquals(5L, st.getSeenBlocksTotalCount());
+        assertEquals("mod:block_4", st.getLastNovelBlockId());
+        assertTrue(st.getLastNovelBlockAtMs() > 0L);
+
+        // 4. SkillStatsService rolling 16-outcome buffer survives code hash reset
+        dev.minefriend.brain.SkillStatsService stats = new dev.minefriend.brain.SkillStatsService(ws);
+        stats.recordSuccess("skills/chop", "hash1", 1200L);
+        stats.recordFailure("skills/chop", "hash1", "stall", "stuck");
+        stats.onModuleSourceChanged("skills/chop", "module.exports = { tick: function() { return 'SUCCESS'; } };");
+        JsonObject sum = JsonParser.parseString(stats.getCachedSummaryJson()).getAsJsonObject();
+        assertEquals(2, sum.get("recent_window_size").getAsInt());
+        assertEquals(1, sum.get("recent_ok").getAsInt());
+        assertEquals(1, sum.get("recent_fail").getAsInt());
+        assertEquals(1, sum.get("recent_stall").getAsInt());
+        assertEquals(-1, sum.get("recent_streak").getAsInt());
+
+        // 5. JsTaskQueue source whitelist, parent inheritance on pushFromJs, and history
+        dev.minefriend.events.EventBusQueue bus = new dev.minefriend.events.EventBusQueue();
+        dev.minefriend.brain.JsBrainEngine jb = new dev.minefriend.brain.JsBrainEngine(cfg, bus);
+        try {
+            jb.setAgentStateService(st);
+            JsonObject parent = new JsonObject();
+            parent.addProperty("module", "skills/parent");
+            parent.addProperty("source", "friend");
+            jb.enqueueTask(parent, false);
+            assertEquals("friend", jb.getTaskQueueHeadSummary().get("source").getAsString());
+
+            JsonObject invalidSrc = new JsonObject();
+            invalidSrc.addProperty("module", "skills/sub");
+            invalidSrc.addProperty("source", "evil_override");
+            jb.enqueueTask(invalidSrc, false);
+            JsonObject hist = JsonParser.parseString(jb.getTaskSourceHistoryJson()).getAsJsonObject();
+            assertEquals("friend", hist.get("active_source").getAsString());
+        } finally {
+            jb.shutdown();
+        }
+    }
+
+    @Test
     void perceptionPolicyFakePlayerFilterAndNullSafety() {
         assertFalse(dev.minefriend.world.PerceptionPolicy.isRealHumanPlayer(null));
         assertFalse(dev.minefriend.world.PerceptionPolicy.isFakePlayerClass(null));

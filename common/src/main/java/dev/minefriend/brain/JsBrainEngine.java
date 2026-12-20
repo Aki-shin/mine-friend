@@ -68,8 +68,21 @@ public final class JsBrainEngine {
             String label,
             String priority,
             boolean interruptible,
-            long enqueuedAtMs
-    ) {}
+            long enqueuedAtMs,
+            String source
+    ) {
+        public QueuedTask(
+                String id,
+                String module,
+                String paramsJson,
+                String label,
+                String priority,
+                boolean interruptible,
+                long enqueuedAtMs
+        ) {
+            this(id, module, paramsJson, label, priority, interruptible, enqueuedAtMs, "self");
+        }
+    }
 
     private static final class CompiledRuntime {
         final Scriptable rootScope;
@@ -139,6 +152,7 @@ public final class JsBrainEngine {
     private final JsTaskQueue taskQueue;
 
     private volatile String activeBehaviorName;
+    private volatile String activeDirectModuleSource = "self";
     private volatile String inlineScriptOverride = null;
     private volatile String activeParamsJson = "{}";
     private volatile int activeParamsStallTimeoutSec = 0;
@@ -334,6 +348,22 @@ public final class JsBrainEngine {
     private String computeModuleShortHash(String moduleId) {
         // Zero disk I/O on the 20Hz server tick thread; populated on module load/write/reload.
         return moduleCodeHashes.getOrDefault(moduleId, "");
+    }
+
+    public String getSkillStatsSummaryJson() {
+        return skillStatsService != null ? skillStatsService.getCachedSummaryJson() : "{}";
+    }
+
+    public String getTaskSourceHistoryJson() {
+        return taskQueue != null ? taskQueue.getCachedSourceHistoryJson(activeDirectModuleSource) : "{}";
+    }
+
+    public void setActiveDirectModuleSource(String rawSource) {
+        this.activeDirectModuleSource = JsTaskQueue.normalizeSource(rawSource, "self");
+    }
+
+    public String getActiveDirectModuleSource() {
+        return this.activeDirectModuleSource;
     }
 
     public String getActiveBehaviorName() {
@@ -1360,7 +1390,7 @@ public final class JsBrainEngine {
                 @Override
                 public Object call(Context innerCx, Scriptable scope, Scriptable thisObj, Object[] args) {
                     String payload = (args.length > 0 && args[0] != null) ? Context.toString(args[0]) : "";
-                    return taskQueue.pushFromJs(payload);
+                    return taskQueue.pushFromJs(payload, activeDirectModuleSource);
                 }
             });
             ScriptableObject.putProperty(scopeRef, "__clearDirectModule", new BaseFunction() {
@@ -1384,6 +1414,7 @@ public final class JsBrainEngine {
                         }
                     }
                     clearTransientGoalParams(true);
+                    activeDirectModuleSource = "self";
                     activeBranchName = "kernel/idle";
                     passiveBranch = true;
                     return true;

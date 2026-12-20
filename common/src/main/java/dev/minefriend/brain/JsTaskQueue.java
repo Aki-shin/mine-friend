@@ -25,9 +25,17 @@ import java.util.function.Supplier;
  */
 final class JsTaskQueue {
     static final int MAX_TASK_QUEUE = 16;
+    private static final int MAX_SOURCE_HISTORY = 16;
     private static final Gson COMPACT_GSON = new Gson();
 
+    private record SourceHistoryEntry(String module, String label, String source, String outcome, double durationSec, long atMs) {}
+
     private final ArrayDeque<JsBrainEngine.QueuedTask> queue = new ArrayDeque<>(MAX_TASK_QUEUE);
+    private final ArrayDeque<SourceHistoryEntry> sourceHistory = new ArrayDeque<>(MAX_SOURCE_HISTORY);
+    private volatile boolean queueEmpty = true;
+    private volatile String cachedSourceHistoryJson = "{\"active_source\":\"\",\"recent_self\":0,\"recent_friend\":0,\"recent_system\":0,\"recent\":[]}";
+    private volatile String cachedIdleDirectSourceKey = "";
+    private volatile String cachedIdleSourceHistoryJson = cachedSourceHistoryJson;
     private final AtomicLong taskSeq = new AtomicLong(0L);
     private volatile String trackedHeadTaskId = "";
     private volatile long trackedHeadStartedAtMs = 0L;
@@ -75,7 +83,19 @@ final class JsTaskQueue {
     record EnqueueOutcome(JsBrainEngine.QueuedTask task, JsBrainEngine.QueuedTask headAfter, boolean headChanged) {}
     record DroppedTaskSummary(String id, String module, String label) {}
 
-    private JsBrainEngine.QueuedTask buildTaskFromJson(JsonObject obj) {
+    static String normalizeSource(String raw, String fallback) {
+        String fb = ("friend".equals(fallback) || "system".equals(fallback) || "self".equals(fallback))
+                ? fallback
+                : "self";
+        if (raw == null || raw.isBlank()) return fb;
+        String clean = raw.trim().toLowerCase(Locale.ROOT);
+        return switch (clean) {
+            case "friend", "system", "self" -> clean;
+            default -> fb;
+        };
+    }
+
+    private JsBrainEngine.QueuedTask buildTaskFromJson(JsonObject obj, String defaultSource) {
         String rawMod = obj != null && obj.has("module") && obj.get("module").isJsonPrimitive()
                 ? obj.get("module").getAsString()
                 : "";
@@ -95,12 +115,20 @@ final class JsTaskQueue {
         String priority = (obj != null && obj.has("priority") && obj.get("priority").isJsonPrimitive() && !obj.get("priority").getAsString().isBlank())
                 ? obj.get("priority").getAsString().trim().toLowerCase(Locale.ROOT)
                 : "normal";
+        String rawSource = (obj != null && obj.has("source") && obj.get("source").isJsonPrimitive())
+                ? obj.get("source").getAsString()
+                : null;
+        String source = normalizeSource(rawSource, defaultSource);
         boolean interruptible = obj == null || !obj.has("interruptible") || obj.get("interruptible").getAsBoolean();
-        return new JsBrainEngine.QueuedTask(id, mod, COMPACT_GSON.toJson(pObj), label, priority, interruptible, System.currentTimeMillis());
+        return new JsBrainEngine.QueuedTask(id, mod, COMPACT_GSON.toJson(pObj), label, priority, interruptible, System.currentTimeMillis(), source);
     }
 
     EnqueueOutcome enqueue(JsonObject taskObj, boolean front) {
-        JsBrainEngine.QueuedTask task = buildTaskFromJson(taskObj);
+        return enqueue(taskObj, front, "self");
+    }
+
+    EnqueueOutcome enqueue(JsonObject taskObj, boolean front, String defaultSource) {
+        JsBrainEngine.QueuedTask task = buildTaskFromJson(taskObj, defaultSource);
         JsBrainEngine.QueuedTask headAfter;
         boolean headChanged;
         synchronized (queue) {
@@ -119,6 +147,7 @@ final class JsTaskQueue {
             syncTrackedHeadLocked();
             headAfter = queue.peekFirst();
             headChanged = headAfter != null && (prevHead == null || !prevHead.id().equals(headAfter.id()));
+            rebuildSourceHistoryCacheLocked();
         }
         onQueueResetRecovery.run();
         eventBus.clearRepeatedActivity();
@@ -139,7 +168,7 @@ final class JsTaskQueue {
         if (tasksArr != null) {
             for (JsonElement el : tasksArr) {
                 if (el != null && el.isJsonObject()) {
-                    parsed.add(buildTaskFromJson(el.getAsJsonObject()));
+                    parsed.add(buildTaskFromJson(el.getAsJsonObject(), "self"));
                     if (parsed.size() >= MAX_TASK_QUEUE) break;
                 }
             }
@@ -147,11 +176,17 @@ final class JsTaskQueue {
         List<DroppedTaskSummary> dropped = new ArrayList<>();
         JsBrainEngine.QueuedTask headAfter;
         synchronized (queue) {
+            double headDur = Math.max(0.0, getTrackedHeadAgeSecOrZero());
+            JsBrainEngine.QueuedTask oldHead = queue.peekFirst();
+            if (oldHead != null) {
+                recordSourceHistoryLocked(oldHead, "preempted", headDur);
+            }
             collectDroppedLocked(dropped);
             queue.clear();
             queue.addAll(parsed);
             syncTrackedHeadLocked();
             headAfter = queue.peekFirst();
+            rebuildSourceHistoryCacheLocked();
         }
         onQueueResetRecovery.run();
         eventBus.clearRepeatedActivity();
@@ -172,9 +207,15 @@ final class JsTaskQueue {
     List<DroppedTaskSummary> clearAndReturnDropped(String reason) {
         List<DroppedTaskSummary> dropped = new ArrayList<>();
         synchronized (queue) {
+            double headDur = Math.max(0.0, getTrackedHeadAgeSecOrZero());
+            JsBrainEngine.QueuedTask oldHead = queue.peekFirst();
+            if (oldHead != null) {
+                recordSourceHistoryLocked(oldHead, "cleared", headDur);
+            }
             collectDroppedLocked(dropped);
             queue.clear();
             syncTrackedHeadLocked();
+            rebuildSourceHistoryCacheLocked();
         }
         onQueueResetRecovery.run();
         AgentStateService st = agentStateSupplier.get();
@@ -195,6 +236,7 @@ final class JsTaskQueue {
         synchronized (queue) {
             queue.clear();
             syncTrackedHeadLocked();
+            rebuildSourceHistoryCacheLocked();
         }
         onQueueResetRecovery.run();
     }
@@ -296,7 +338,78 @@ final class JsTaskQueue {
         o.addProperty("module", head.module());
         o.addProperty("label", head.label());
         o.addProperty("priority", head.priority());
+        o.addProperty("source", head.source());
         return o;
+    }
+
+    private void recordSourceHistoryLocked(JsBrainEngine.QueuedTask task, String outcome, double durationSec) {
+        if (task == null) return;
+        while (sourceHistory.size() >= MAX_SOURCE_HISTORY) {
+            sourceHistory.pollFirst();
+        }
+        double roundedDur = Math.round(Math.max(0.0, durationSec) * 10.0) / 10.0;
+        sourceHistory.addLast(new SourceHistoryEntry(
+                task.module(),
+                task.label(),
+                normalizeSource(task.source(), "self"),
+                outcome,
+                roundedDur,
+                System.currentTimeMillis()
+        ));
+    }
+
+    private void rebuildSourceHistoryCacheLocked() {
+        JsBrainEngine.QueuedTask head = queue.peekFirst();
+        int selfCount = 0;
+        int friendCount = 0;
+        int systemCount = 0;
+        JsonArray arr = new JsonArray();
+        for (SourceHistoryEntry e : sourceHistory) {
+            switch (e.source()) {
+                case "friend" -> friendCount++;
+                case "system" -> systemCount++;
+                default -> selfCount++;
+            }
+            JsonObject eo = new JsonObject();
+            eo.addProperty("module", e.module());
+            eo.addProperty("label", e.label());
+            eo.addProperty("source", e.source());
+            eo.addProperty("outcome", e.outcome());
+            eo.addProperty("duration_sec", e.durationSec());
+            eo.addProperty("at_ms", e.atMs());
+            arr.add(eo);
+        }
+        JsonObject out = new JsonObject();
+        out.addProperty("active_source", head != null ? normalizeSource(head.source(), "self") : "");
+        out.addProperty("recent_self", selfCount);
+        out.addProperty("recent_friend", friendCount);
+        out.addProperty("recent_system", systemCount);
+        out.add("recent", arr);
+        this.queueEmpty = queue.isEmpty();
+        this.cachedSourceHistoryJson = COMPACT_GSON.toJson(out);
+        this.cachedIdleDirectSourceKey = "";
+        this.cachedIdleSourceHistoryJson = this.cachedSourceHistoryJson;
+    }
+
+    String getCachedSourceHistoryJson(String fallbackDirectSource) {
+        String base = this.cachedSourceHistoryJson;
+        if (!this.queueEmpty || fallbackDirectSource == null || fallbackDirectSource.isBlank()) {
+            return base;
+        }
+        String norm = normalizeSource(fallbackDirectSource, "self");
+        if (norm.equals(this.cachedIdleDirectSourceKey)) {
+            return this.cachedIdleSourceHistoryJson;
+        }
+        try {
+            JsonObject obj = JsonParser.parseString(base).getAsJsonObject();
+            obj.addProperty("direct_module_source", norm);
+            String rendered = COMPACT_GSON.toJson(obj);
+            this.cachedIdleDirectSourceKey = norm;
+            this.cachedIdleSourceHistoryJson = rendered;
+            return rendered;
+        } catch (Exception ignored) {
+            return base;
+        }
     }
 
     JsonArray toJsonArray() {
@@ -322,6 +435,7 @@ final class JsTaskQueue {
         }
         o.addProperty("label", t.label());
         o.addProperty("priority", t.priority());
+        o.addProperty("source", normalizeSource(t.source(), "self"));
         o.addProperty("interruptible", t.interruptible());
         o.addProperty("enqueuedAtMs", t.enqueuedAtMs());
         return o;
@@ -347,9 +461,13 @@ final class JsTaskQueue {
         synchronized (queue) {
             durationSec = Math.max(0.0, getTrackedHeadAgeSecOrZero());
             head = queue.pollFirst();
+            if (head != null) {
+                recordSourceHistoryLocked(head, "ok", durationSec);
+            }
             nextHead = queue.peekFirst();
             remaining = queue.size();
             syncTrackedHeadLocked();
+            rebuildSourceHistoryCacheLocked();
         }
         if (head == null) return false;
         if (outcomeListener != null) {
@@ -362,6 +480,7 @@ final class JsTaskQueue {
         data.addProperty("task_id", head.id());
         data.addProperty("module", head.module());
         data.addProperty("label", head.label());
+        data.addProperty("source", normalizeSource(head.source(), "self"));
         data.addProperty("remaining_queue_size", remaining);
         if (outcomeJson != null && !outcomeJson.isBlank()) {
             try {
@@ -405,9 +524,13 @@ final class JsTaskQueue {
         synchronized (queue) {
             durationSec = Math.max(0.0, getTrackedHeadAgeSecOrZero());
             head = queue.pollFirst();
+            if (head != null) {
+                recordSourceHistoryLocked(head, "fail", durationSec);
+            }
             nextHead = queue.peekFirst();
             remaining = queue.size();
             syncTrackedHeadLocked();
+            rebuildSourceHistoryCacheLocked();
         }
         if (head == null) return false;
         eventBus.clearRepeatedActivity();
@@ -421,6 +544,7 @@ final class JsTaskQueue {
         data.addProperty("task_id", head.id());
         data.addProperty("module", head.module());
         data.addProperty("label", head.label());
+        data.addProperty("source", normalizeSource(head.source(), "self"));
         data.addProperty("reason", cleanReason);
         data.addProperty("remaining_queue_size", remaining);
         String summary = "Queued task '" + head.label() + "' failed: " + cleanReason;
@@ -438,11 +562,22 @@ final class JsTaskQueue {
     }
 
     boolean pushFromJs(String taskJson) {
+        return pushFromJs(taskJson, "self");
+    }
+
+    boolean pushFromJs(String taskJson, String fallbackDirectSource) {
         if (taskJson == null || taskJson.isBlank()) return false;
         try {
             JsonObject obj = JsonParser.parseString(taskJson).getAsJsonObject();
             boolean front = obj.has("front") && obj.get("front").getAsBoolean();
-            enqueue(obj, front);
+            String parentSource;
+            synchronized (queue) {
+                JsBrainEngine.QueuedTask head = queue.peekFirst();
+                parentSource = head != null
+                        ? normalizeSource(head.source(), "self")
+                        : normalizeSource(fallbackDirectSource, "self");
+            }
+            enqueue(obj, front, parentSource);
             return true;
         } catch (Exception e) {
             Constants.LOG.warn("Invalid JS ctx.queue.push payload: {}", e.getMessage());

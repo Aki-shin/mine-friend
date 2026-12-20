@@ -13,8 +13,13 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Deque;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -28,7 +33,10 @@ public final class SkillStatsService {
     private static final int MAX_KEY_LEN = 96;
     private static final int MAX_REASON_LEN = 160;
     private static final int MAX_SERIALIZED_BYTES = 65_536;
+    private static final int MAX_RECENT_OUTCOMES = 16;
     private static final long SOFT_SAVE_DEBOUNCE_MS = 3_000L;
+
+    public record RecentOutcome(String module, String kind, long durationMs, long atMs) {}
 
     private static final Gson PRETTY_GSON = new GsonBuilder().setPrettyPrinting().create();
     private static final Gson COMPACT_GSON = new Gson();
@@ -93,6 +101,9 @@ public final class SkillStatsService {
     private final Path memoryDir;
     private final Path statsFile;
     private final LinkedHashMap<String, Entry> entries = new LinkedHashMap<>(32, 0.75f, true);
+    private final Deque<RecentOutcome> recentOutcomes = new ArrayDeque<>(MAX_RECENT_OUTCOMES);
+    private volatile String cachedSummaryJson = "{}";
+    private volatile long statsVersion = 0L;
     private boolean dirty = false;
     private long lastSaveMs = 0L;
 
@@ -100,6 +111,7 @@ public final class SkillStatsService {
         this.memoryDir = workspaceDir.resolve("memory");
         this.statsFile = memoryDir.resolve("skill_stats.json");
         load();
+        rebuildSummaryCacheLocked();
     }
 
     public static String shortCodeHash(String source) {
@@ -199,6 +211,19 @@ public final class SkillStatsService {
                 entry.lastUpdatedMs = longOr(obj, "updated_at_ms", 0L);
                 entries.put(key, entry);
             }
+            if (root.has("recent_outcomes") && root.get("recent_outcomes").isJsonArray()) {
+                for (JsonElement roEl : root.getAsJsonArray("recent_outcomes")) {
+                    if (roEl == null || !roEl.isJsonObject()) continue;
+                    JsonObject ro = roEl.getAsJsonObject();
+                    String mod = ro.has("module") && ro.get("module").isJsonPrimitive()
+                            ? normalizeModuleKey(ro.get("module").getAsString()) : "";
+                    String kind = ro.has("kind") && ro.get("kind").isJsonPrimitive()
+                            ? ro.get("kind").getAsString() : "env";
+                    if (!mod.isEmpty()) {
+                        pushRecentOutcomeLocked(mod, kind, longOr(ro, "duration_ms", 0L), longOr(ro, "at_ms", 0L));
+                    }
+                }
+            }
             evictExcessLocked();
         } catch (Exception e) {
             Constants.LOG.warn("Failed parsing skill_stats.json: {}", e.getMessage());
@@ -213,6 +238,7 @@ public final class SkillStatsService {
         String hash = shortCodeHash(newSource);
         if (hash.isEmpty() || hash.equals(entry.codeHash)) return;
         entry.resetCounters(hash, System.currentTimeMillis());
+        rebuildSummaryCacheLocked();
         markDirtyAndSave(true);
     }
 
@@ -220,11 +246,14 @@ public final class SkillStatsService {
         String key = normalizeModuleKey(moduleId);
         if (key.isEmpty()) return;
         long now = System.currentTimeMillis();
+        long safeDur = Math.max(0L, durationMs);
         Entry entry = getOrCreateResetIfHashChangedLocked(key, currentCodeHashOrNull, now);
         entry.okCount++;
-        entry.totalOkDurationMs += Math.max(0L, durationMs);
+        entry.totalOkDurationMs += safeDur;
         entry.lastUpdatedMs = now;
+        pushRecentOutcomeLocked(key, "ok", safeDur, now);
         evictExcessLocked();
+        rebuildSummaryCacheLocked();
         markDirtyAndSave(false);
     }
 
@@ -242,7 +271,9 @@ public final class SkillStatsService {
         entry.lastFailKind = cleanKind;
         entry.lastFailReason = truncateReason(reason);
         entry.lastUpdatedMs = now;
+        pushRecentOutcomeLocked(key, cleanKind, 0L, now);
         evictExcessLocked();
+        rebuildSummaryCacheLocked();
         markDirtyAndSave(false);
     }
 
@@ -250,15 +281,112 @@ public final class SkillStatsService {
         String key = normalizeModuleKey(moduleId);
         if (key.isEmpty()) return;
         if (entries.remove(key) != null) {
+            rebuildSummaryCacheLocked();
             markDirtyAndSave(true);
         }
     }
 
     public synchronized void clearAll() {
+        recentOutcomes.clear();
         if (!entries.isEmpty() || Files.exists(statsFile)) {
             entries.clear();
+            rebuildSummaryCacheLocked();
             markDirtyAndSave(true);
+        } else {
+            rebuildSummaryCacheLocked();
         }
+    }
+
+    public String getCachedSummaryJson() {
+        return cachedSummaryJson;
+    }
+
+    public long getStatsVersion() {
+        return statsVersion;
+    }
+
+    private void pushRecentOutcomeLocked(String moduleKey, String kind, long durationMs, long atMs) {
+        while (recentOutcomes.size() >= MAX_RECENT_OUTCOMES) {
+            recentOutcomes.pollFirst();
+        }
+        recentOutcomes.addLast(new RecentOutcome(moduleKey, kind, durationMs, atMs));
+    }
+
+    private void rebuildSummaryCacheLocked() {
+        long nextVer = statsVersion + 1L;
+        int lifetimeOk = 0;
+        int lifetimeFail = 0;
+        for (Entry e : entries.values()) {
+            lifetimeOk += e.okCount;
+            lifetimeFail += e.envFailCount + e.codeErrorCount + e.stallCount;
+        }
+        int recentOk = 0;
+        int recentFail = 0;
+        int recentStall = 0;
+        int recentCodeErr = 0;
+        int recentEnvFail = 0;
+        List<RecentOutcome> rev = new ArrayList<>(recentOutcomes);
+        for (RecentOutcome ro : rev) {
+            boolean isOk = "ok".equals(ro.kind());
+            if (isOk) {
+                recentOk++;
+            } else {
+                recentFail++;
+                if ("stall".equals(ro.kind())) recentStall++;
+                else if ("code".equals(ro.kind())) recentCodeErr++;
+                else recentEnvFail++;
+            }
+        }
+        int recentStreak = 0;
+        for (int i = rev.size() - 1; i >= 0; i--) {
+            boolean isOk = "ok".equals(rev.get(i).kind());
+            if (recentStreak == 0) {
+                recentStreak = isOk ? 1 : -1;
+            } else if ((recentStreak > 0) == isOk) {
+                recentStreak += isOk ? 1 : -1;
+            } else {
+                break;
+            }
+        }
+
+        JsonObject out = new JsonObject();
+        out.addProperty("version", nextVer);
+        out.addProperty("total_modules", entries.size());
+        out.addProperty("lifetime_ok", lifetimeOk);
+        out.addProperty("lifetime_fail", lifetimeFail);
+        out.addProperty("recent_window_size", rev.size());
+        out.addProperty("recent_ok", recentOk);
+        out.addProperty("recent_fail", recentFail);
+        out.addProperty("recent_stall", recentStall);
+        out.addProperty("recent_code_err", recentCodeErr);
+        out.addProperty("recent_env_fail", recentEnvFail);
+        out.addProperty("recent_streak", recentStreak);
+        if (!rev.isEmpty()) {
+            RecentOutcome last = rev.get(rev.size() - 1);
+            JsonObject lastObj = new JsonObject();
+            lastObj.addProperty("module", last.module());
+            lastObj.addProperty("kind", last.kind());
+            lastObj.addProperty("at_ms", last.atMs());
+            out.add("last_outcome", lastObj);
+        }
+        LinkedHashSet<String> seenMods = new LinkedHashSet<>();
+        JsonArray recentMods = new JsonArray();
+        for (int i = rev.size() - 1; i >= 0 && recentMods.size() < 4; i--) {
+            String mk = rev.get(i).module();
+            if (!seenMods.add(mk)) continue;
+            Entry e = entries.get(mk);
+            JsonObject mo = new JsonObject();
+            mo.addProperty("module", mk);
+            mo.addProperty("last_kind", rev.get(i).kind());
+            if (e != null) {
+                mo.addProperty("ok", e.okCount);
+                mo.addProperty("fail", e.envFailCount + e.codeErrorCount + e.stallCount);
+            }
+            recentMods.add(mo);
+        }
+        out.add("recent_modules", recentMods);
+        this.statsVersion = nextVer;
+        this.cachedSummaryJson = COMPACT_GSON.toJson(out);
     }
 
     public synchronized void overlayStatsOntoCatalog(JsonArray catalog) {
@@ -283,6 +411,18 @@ public final class SkillStatsService {
             mods.add(e.getKey(), e.getValue().toPersistedJson());
         }
         root.add("modules", mods);
+        if (!recentOutcomes.isEmpty()) {
+            JsonArray roArr = new JsonArray();
+            for (RecentOutcome ro : recentOutcomes) {
+                JsonObject o = new JsonObject();
+                o.addProperty("module", ro.module());
+                o.addProperty("kind", ro.kind());
+                o.addProperty("duration_ms", ro.durationMs());
+                o.addProperty("at_ms", ro.atMs());
+                roArr.add(o);
+            }
+            root.add("recent_outcomes", roArr);
+        }
         return root;
     }
 

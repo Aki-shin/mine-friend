@@ -203,6 +203,44 @@ final class JsCoreShims {
                             bridge.state.patchRelationshipJson(payload);
                         }
                     },
+                    patchTemperament: function(objOrJson) {
+                        invalidateWmCache();
+                        if (typeof bridge.state.patchTemperamentJson === "function") {
+                            var payload = typeof objOrJson === "string" ? objOrJson : JSON.stringify(objOrJson || {});
+                            bridge.state.patchTemperamentJson(payload);
+                        }
+                    },
+                    getTemperament: function() {
+                        if (typeof bridge.state.getTemperamentJson === "function") {
+                            return safeJsonParse(bridge.state.getTemperamentJson(), {});
+                        }
+                        return {};
+                    },
+                    getSeenBlocksTotal: function() {
+                        return (bridge.state && typeof bridge.state.getSeenBlocksTotal === "function")
+                            ? Number(bridge.state.getSeenBlocksTotal())
+                            : 0;
+                    },
+                    getLastNovelBlock: function() {
+                        return (bridge.state && typeof bridge.state.getLastNovelBlock === "function")
+                            ? String(bridge.state.getLastNovelBlock() || "")
+                            : "";
+                    },
+                    getLastNovelBlockAtMs: function() {
+                        return (bridge.state && typeof bridge.state.getLastNovelBlockAtMs === "function")
+                            ? Number(bridge.state.getLastNovelBlockAtMs())
+                            : 0;
+                    },
+                    getSkillStatsSummary: function() {
+                        return (bridge.state && typeof bridge.state.getSkillStatsSummaryJson === "function")
+                            ? safeJsonParse(bridge.state.getSkillStatsSummaryJson(), {})
+                            : {};
+                    },
+                    getTaskSourceHistory: function() {
+                        return (bridge.state && typeof bridge.state.getTaskSourceHistoryJson === "function")
+                            ? safeJsonParse(bridge.state.getTaskSourceHistoryJson(), {})
+                            : {};
+                    },
                     getScratch: function(key, fallback) {
                         var parsed = safeJsonParse(bridge.state.getScratch(String(key)), null);
                         return parsed === null ? fallback : parsed;
@@ -241,7 +279,7 @@ final class JsCoreShims {
                         var payload = typeof dataObjOrJson === "string"
                             ? dataObjOrJson
                             : JSON.stringify(dataObjOrJson || {});
-                        bridge.events.publishCognitive(
+                        return !!bridge.events.publishCognitive(
                             String(eventType),
                             String(key || "cog"),
                             String(summary || ""),
@@ -267,6 +305,12 @@ final class JsCoreShims {
                         try { return JSON.parse(raw); } catch (e) { return {}; }
                     },
                     hasActiveWaiter: function() {
+                        return !!(bridge.events && typeof bridge.events.hasActiveWaiter === "function" && bridge.events.hasActiveWaiter());
+                    },
+                    hadActiveWaiterWithin: function(windowSec) {
+                        if (bridge.events && typeof bridge.events.hadActiveWaiterWithin === "function") {
+                            return !!bridge.events.hadActiveWaiterWithin(Number(windowSec || 0));
+                        }
                         return !!(bridge.events && typeof bridge.events.hasActiveWaiter === "function" && bridge.events.hasActiveWaiter());
                     }
                 };

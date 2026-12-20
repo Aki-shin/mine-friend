@@ -77,7 +77,7 @@ public final class CompanionInstance {
 
     private static final Gson PRETTY_GSON = new GsonBuilder().setPrettyPrinting().create();
     private static final SecureRandom SECURE_RNG = new SecureRandom();
-    private static final long THINKING_TIMEOUT_MS = 90_000L;
+    private static final long THINKING_TIMEOUT_MS = 30_000L;
 
     public record OverheadStatus(String kind, String text, ChatFormatting color) {}
 
@@ -722,8 +722,9 @@ public final class CompanionInstance {
         stopActiveVoiceOutput();
         discardOverheadDisplay();
 
+        var dt = deadBot.serverLevel().dimensionType();
         long dayTicks = deadBot.serverLevel().getDayTime() % 24000L;
-        boolean night = dayTicks >= 13000L && dayTicks <= 23000L;
+        boolean night = dt.hasSkyLight() && !dt.hasFixedTime() && dayTicks >= 13000L && dayTicks <= 23000L;
 
         JsonObject d = new JsonObject();
         d.addProperty("companion_name", displayName);
@@ -1201,8 +1202,9 @@ public final class CompanionInstance {
 
         if (config.isBrainEnabled() && nowMs - lastGoalEvalMs >= 1000L) {
             lastGoalEvalMs = nowMs;
+            var dt = companion.serverLevel().dimensionType();
             long dayTicks = companion.serverLevel().getDayTime() % 24000L;
-            boolean isNight = dayTicks >= 13000L && dayTicks <= 23000L;
+            boolean isNight = dt.hasSkyLight() && !dt.hasFixedTime() && dayTicks >= 13000L && dayTicks <= 23000L;
             var promoted = agentState.evaluateDeferredGoals(isNight, jsBrain.getAvailableSkillIdsSnapshot());
             for (JsonObject goalObj : promoted) {
                 String goalText = goalObj.has("title")
@@ -1385,6 +1387,11 @@ public final class CompanionInstance {
             discardOverheadDisplay();
             return;
         }
+        OverheadStatus st = resolveOverheadStatus(isSpeakingNow);
+        if (st == null || "observing".equals(st.kind()) || st.text().isEmpty()) {
+            discardOverheadDisplay();
+            return;
+        }
         ServerLevel level = companion.serverLevel();
         if (overheadDisplay == null || overheadDisplay.isRemoved() || overheadDisplay.level() != level) {
             discardOverheadDisplay();
@@ -1421,7 +1428,6 @@ public final class CompanionInstance {
 
         overheadDisplay.setPos(companion.getX(), companion.getY() + companion.getBbHeight() + 0.52, companion.getZ());
 
-        OverheadStatus st = resolveOverheadStatus(isSpeakingNow);
         String renderKey = st.kind() + "|" + st.text();
         if (!renderKey.equals(lastRenderedOverheadKey)) {
             ((TextDisplayAccessor) overheadDisplay).minefriend$setText(

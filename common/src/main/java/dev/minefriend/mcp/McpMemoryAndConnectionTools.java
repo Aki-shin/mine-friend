@@ -268,7 +268,7 @@ final class McpMemoryAndConnectionTools {
                 mem.setIntentionFromMcp(id, goal, beh, exp, prom);
                 yield McpAuthAndSessionGuard.toolTextSuccess(mem.getIntentionCompactJson());
             }
-            case "patch_mood", "patch_relationship" -> {
+            case "patch_mood", "patch_relationship", "patch_drives", "patch_temperament" -> {
                 String rawJson = null;
                 if (args.has("meta") && args.get("meta").isJsonObject()) {
                     rawJson = McpAuthAndSessionGuard.GSON.toJson(args.getAsJsonObject("meta"));
@@ -282,15 +282,17 @@ final class McpMemoryAndConnectionTools {
                 try {
                     String playerArg = McpAuthAndSessionGuard.strArg(args, "player",
                             McpAuthAndSessionGuard.strArg(args, "name", "")).trim();
-                    JsonObject updated = "patch_mood".equals(action)
-                            ? mem.patchMoodFromJson(rawJson, true)
-                            : mem.patchRelationshipFromJson(rawJson, playerArg.isEmpty() ? null : playerArg, true);
                     JsonObject res = new JsonObject();
                     res.addProperty("ok", true);
-                    if (!"patch_mood".equals(action) && !playerArg.isEmpty()) {
-                        res.addProperty("player", playerArg);
+                    switch (action) {
+                        case "patch_mood" -> res.add("mood", mem.patchMoodFromJson(rawJson, true));
+                        case "patch_relationship" -> {
+                            if (!playerArg.isEmpty()) res.addProperty("player", playerArg);
+                            res.add("relationship", mem.patchRelationshipFromJson(rawJson, playerArg.isEmpty() ? null : playerArg, true));
+                        }
+                        case "patch_drives" -> res.add("drives", mem.patchDrivesFromJson(rawJson, true));
+                        case "patch_temperament" -> res.add("temperament", mem.patchTemperamentFromJson(rawJson, true));
                     }
-                    res.add("patch_mood".equals(action) ? "mood" : "relationship", updated);
                     yield McpAuthAndSessionGuard.toolTextSuccess(res);
                 } catch (IllegalArgumentException e) {
                     yield McpAuthAndSessionGuard.toolError(e.getMessage());
@@ -496,6 +498,10 @@ final class McpMemoryAndConnectionTools {
         }
         if (args.has("default_game_mode") && !args.get("default_game_mode").isJsonNull()) {
             return "default_game_mode cannot be modified via MCP; use /minefriend gamemode as an operator or edit mine-friend/config.json on the server.";
+        }
+        if ((args.has("mcp_max_wait_sec") && !args.get("mcp_max_wait_sec").isJsonNull())
+                || (args.has("mcpMaxWaitSec") && !args.get("mcpMaxWaitSec").isJsonNull())) {
+            return "mcp_max_wait_sec cannot be modified via MCP; edit mine-friend/config.json manually on the server.";
         }
         return null;
     }

@@ -47,6 +47,7 @@ public final class MineFriendConfig {
     private String activeParamsJson = "{}";
     private int autoRespawnAfterSec = 75;
     private boolean autoRejoinOnServerStart = false;
+    private int mcpMaxWaitSec = 55;
 
     private transient Path baseDir;
 
@@ -126,6 +127,7 @@ public final class MineFriendConfig {
                 cfg.brainProfile = rootDefaults.getBrainProfile();
                 cfg.activeBehavior = rootDefaults.getActiveBehavior();
                 cfg.autoRejoinOnServerStart = rootDefaults.isAutoRejoinOnServerStart();
+                cfg.mcpMaxWaitSec = rootDefaults.getMcpMaxWaitSec();
             }
         }
         cfg.baseDir = companionDir;
@@ -386,6 +388,15 @@ public final class MineFriendConfig {
 
     public synchronized void setAutoRejoinOnServerStart(boolean autoRejoinOnServerStart) {
         this.autoRejoinOnServerStart = autoRejoinOnServerStart;
+        save();
+    }
+
+    public synchronized int getMcpMaxWaitSec() {
+        return mcpMaxWaitSec <= 0 ? 55 : Math.max(5, Math.min(300, mcpMaxWaitSec));
+    }
+
+    public synchronized void setMcpMaxWaitSec(int sec) {
+        this.mcpMaxWaitSec = sec <= 0 ? 55 : Math.max(5, Math.min(300, sec));
         save();
     }
 

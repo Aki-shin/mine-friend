@@ -97,10 +97,18 @@ public final class WorldSnapshotService {
         root.addProperty("biome", level.getBiome(player.blockPosition())
                 .unwrapKey().map(k -> k.location().toString()).orElse("unknown"));
         long dayTime = level.getDayTime() % 24000L;
+        var dimType = level.dimensionType();
+        boolean hasSkyLight = dimType.hasSkyLight();
+        boolean hasFixedTime = dimType.hasFixedTime();
+        boolean hasCeiling = dimType.hasCeiling();
         root.addProperty("day_time_ticks", dayTime);
-        root.addProperty("is_night", dayTime >= 13000L && dayTime <= 23000L);
-        root.addProperty("is_raining", level.isRaining());
-        root.addProperty("is_thundering", level.isThundering());
+        root.addProperty("has_sky_light", hasSkyLight);
+        root.addProperty("has_fixed_time", hasFixedTime);
+        root.addProperty("has_ceiling", hasCeiling);
+        root.addProperty("is_night", hasSkyLight && !hasFixedTime && dayTime >= 13000L && dayTime <= 23000L);
+        boolean canHaveWeather = hasSkyLight && !hasCeiling;
+        root.addProperty("is_raining", canHaveWeather && level.isRaining());
+        root.addProperty("is_thundering", canHaveWeather && level.isThundering());
 
         JsonObject self = new JsonObject();
         self.add("pos", posJson(player.position()));
