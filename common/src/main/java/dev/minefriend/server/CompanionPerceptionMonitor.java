@@ -100,6 +100,11 @@ public final class CompanionPerceptionMonitor {
     private String lastActionFeedKindSig = "";
     private int actionFeedRepeatStreak = 0;
 
+    // Non-hardcoded memory consolidation nudge state
+    private boolean consolidationWasSleeping = false;
+    private long consolidationIdleSinceMs = 0L;
+    private long lastConsolidationSuggestMs = 0L;
+
     public CompanionPerceptionMonitor() {
         this(System::currentTimeMillis);
     }
@@ -131,6 +136,8 @@ public final class CompanionPerceptionMonitor {
         this.pendingActionBatchStartMs = 0L;
         this.lastActionFeedKindSig = "";
         this.actionFeedRepeatStreak = 0;
+        this.consolidationWasSleeping = false;
+        this.consolidationIdleSinceMs = 0L;
     }
 
     void resetOnLeaveOrDeath() {
@@ -155,6 +162,8 @@ public final class CompanionPerceptionMonitor {
         this.pendingActionBatchStartMs = 0L;
         this.lastActionFeedKindSig = "";
         this.actionFeedRepeatStreak = 0;
+        this.consolidationWasSleeping = false;
+        this.consolidationIdleSinceMs = 0L;
     }
 
     void resetStallTracker() {
@@ -844,5 +853,78 @@ public final class CompanionPerceptionMonitor {
         payload.addProperty("high_salience", isHighSalience);
         payload.addProperty("min_dist", Math.round(snap.minDist() * 10.0) / 10.0);
         eventBus.publish("friend_action", String.join("; ", parts), payload);
+    }
+
+    public static String evaluateConsolidationTrigger(
+            boolean brainEnabled,
+            boolean hadRecentWaiter,
+            boolean isSleeping,
+            boolean wasSleeping,
+            boolean isAlive,
+            boolean isIdle,
+            boolean isThinking,
+            long idleDurationMs,
+            long nowMs,
+            long lastSuggestMs,
+            AgentStateService.StmConsolidationMetrics metrics
+    ) {
+        if (!brainEnabled || !hadRecentWaiter || metrics == null) return "";
+        if (lastSuggestMs > 0L && (nowMs - lastSuggestMs) < 600_000L) return "";
+        if (metrics.unconsolidatedCount() < 10 || metrics.newSinceLastSuggest() < 6) return "";
+        if (!wasSleeping && isSleeping) return "sleep";
+        if (isAlive && isIdle && !isThinking && idleDurationMs >= 30_000L && metrics.episodesCount() >= 24) {
+            return "stm_full";
+        }
+        return "";
+    }
+
+    void tickMemoryConsolidationCheck(
+            CompanionServerPlayer bot,
+            AgentStateService agentState,
+            JsBrainEngine jsBrain,
+            EventBusQueue eventBus,
+            boolean isThinking,
+            long nowMs
+    ) {
+        if (bot == null || agentState == null || jsBrain == null || eventBus == null) return;
+        boolean sleepingNow = bot.isSleeping();
+        boolean isIdle = jsBrain.isPassiveBranchActive() && jsBrain.getTaskQueueSize() == 0;
+        if (isIdle && !isThinking) {
+            if (consolidationIdleSinceMs == 0L) {
+                consolidationIdleSinceMs = nowMs;
+            }
+        } else {
+            consolidationIdleSinceMs = 0L;
+        }
+        long idleDur = consolidationIdleSinceMs > 0L ? (nowMs - consolidationIdleSinceMs) : 0L;
+        AgentStateService.StmConsolidationMetrics metrics = agentState.getStmConsolidationMetrics();
+        String trigger = evaluateConsolidationTrigger(
+                jsBrain.isBrainEnabled(),
+                eventBus.hadActiveWaiterWithin(90_000L),
+                sleepingNow,
+                consolidationWasSleeping,
+                bot.isAlive(),
+                isIdle,
+                isThinking,
+                idleDur,
+                nowMs,
+                lastConsolidationSuggestMs,
+                metrics
+        );
+        consolidationWasSleeping = sleepingNow;
+        if (!trigger.isEmpty()) {
+            lastConsolidationSuggestMs = nowMs;
+            agentState.markConsolidationSuggested();
+            JsonObject evData = new JsonObject();
+            evData.addProperty("trigger", trigger);
+            evData.addProperty("stm_count", metrics.episodesCount());
+            evData.addProperty("unconsolidated_count", metrics.unconsolidatedCount());
+            evData.addProperty("diary_empty", metrics.diaryEmpty());
+            eventBus.publish(
+                    "memory_consolidation_suggested",
+                    "Memory consolidation suggested (" + trigger + ", unconsolidated=" + metrics.unconsolidatedCount() + ")",
+                    evData
+            );
+        }
     }
 }

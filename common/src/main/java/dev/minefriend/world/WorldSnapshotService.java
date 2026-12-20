@@ -14,6 +14,7 @@ import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.entity.Display;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.ExperienceOrb;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.MobCategory;
 import net.minecraft.world.entity.item.ItemEntity;
@@ -278,12 +279,22 @@ public final class WorldSnapshotService {
         JsonArray others = new JsonArray();
         JsonArray drops = new JsonArray();
         JsonArray nearbyPlayers = new JsonArray();
+        LinkedHashMap<String, Integer> creatureCounts = new LinkedHashMap<>();
+        LinkedHashMap<String, Integer> dropCounts = new LinkedHashMap<>();
+        int scannedDrops = 0;
+        int scannedCreatures = 0;
+        int nearbyXpOrbs = 0;
         double nearbyPlayerMaxDistSq = PerceptionPolicy.NEARBY_PLAYER_MAX_DIST * PerceptionPolicy.NEARBY_PLAYER_MAX_DIST;
+        double nearDropDistSq = PerceptionPolicy.NEAR_DROP_RADIUS * PerceptionPolicy.NEAR_DROP_RADIUS;
         int droppedStacksTotal = 0;
         int droppedItemsTotal = 0;
         for (Entity e : entities) {
             if (friend != null && e == friend) continue;
             if (PerceptionPolicy.isFakePlayerClass(e.getClass())) continue;
+            if (e instanceof ExperienceOrb) {
+                if (player.distanceToSqr(e) <= 144.0) nearbyXpOrbs++;
+                continue;
+            }
             if (e instanceof Player otherPlayer && PerceptionPolicy.isRealHumanPlayerInLevel(otherPlayer)) {
                 if (nearbyPlayers.size() < 8
                         && player.distanceToSqr(otherPlayer) <= nearbyPlayerMaxDistSq
@@ -304,11 +315,21 @@ public final class WorldSnapshotService {
                 continue;
             }
             if (e instanceof ItemEntity itemEnt) {
-                if (!hasVisualEntityLos(level, player, itemEnt)) {
+                boolean nearDrop = player.distanceToSqr(itemEnt) <= nearDropDistSq;
+                boolean visible = nearDrop
+                        ? !isFullyOccludedBySolidBlock(level, player, itemEnt)
+                        : hasVisualEntityLos(level, player, itemEnt);
+                if (!visible) {
                     continue;
                 }
+                int cnt = Math.max(1, itemEnt.getItem().getCount());
                 droppedStacksTotal++;
-                droppedItemsTotal += Math.max(1, itemEnt.getItem().getCount());
+                droppedItemsTotal += cnt;
+                if (scannedDrops < 96) {
+                    scannedDrops++;
+                    String itemId = BuiltInRegistries.ITEM.getKey(itemEnt.getItem().getItem()).toString();
+                    dropCounts.merge(itemId, cnt, Integer::sum);
+                }
                 if (drops.size() < 12) {
                     JsonObject d = new JsonObject();
                     d.addProperty("item", itemSummary(itemEnt.getItem()));
@@ -316,6 +337,12 @@ public final class WorldSnapshotService {
                     d.add("pos", blockPosJson(itemEnt.blockPosition()));
                     drops.add(d);
                 }
+                continue;
+            }
+            // Exclude stuck / ground-resting projectiles (including own stuck arrows) from creature summaries.
+            if (e instanceof Projectile projCheck
+                    && !(projCheck instanceof FishingHook)
+                    && (projCheck.onGround() || projCheck.getDeltaMovement().lengthSqr() <= 0.01)) {
                 continue;
             }
             boolean movingProjectile = (e instanceof Projectile proj)
@@ -332,11 +359,16 @@ public final class WorldSnapshotService {
             if (!hasVisualEntityLos(level, player, e)) {
                 continue;
             }
+            String typeId = BuiltInRegistries.ENTITY_TYPE.getKey(e.getType()).toString();
+            if (!hostile && !(e instanceof Player) && scannedCreatures < 96) {
+                scannedCreatures++;
+                creatureCounts.merge(typeId, 1, Integer::sum);
+            }
             JsonArray bucket = hostile ? hostiles : others;
             if (bucket.size() < 12) {
                 JsonObject eo = new JsonObject();
                 eo.addProperty("id", e.getId());
-                eo.addProperty("type", BuiltInRegistries.ENTITY_TYPE.getKey(e.getType()).toString());
+                eo.addProperty("type", typeId);
                 if (e instanceof Player p) {
                     eo.addProperty("name", p.getGameProfile().getName());
                 } else if (e.hasCustomName() && e.getCustomName() != null) {
@@ -357,6 +389,15 @@ public final class WorldSnapshotService {
         nearbyEntities.add("dropped_items", drops);
         nearbyEntities.addProperty("dropped_stacks_total", droppedStacksTotal);
         nearbyEntities.addProperty("dropped_items_total", droppedItemsTotal);
+        if (nearbyXpOrbs > 0) {
+            nearbyEntities.addProperty("nearby_xp_orbs", nearbyXpOrbs);
+        }
+        if (!creatureCounts.isEmpty()) {
+            nearbyEntities.add("creatures_summary", topCountsJson(creatureCounts, 8));
+        }
+        if (!dropCounts.isEmpty()) {
+            nearbyEntities.add("drops_summary", topCountsJson(dropCounts, 6));
+        }
         root.add("nearby_entities", nearbyEntities);
         if (!nearbyPlayers.isEmpty()) {
             root.add("nearby_players", nearbyPlayers);
@@ -368,6 +409,26 @@ public final class WorldSnapshotService {
             int bRad = Math.max(3, Math.min(16, blockRadius));
             root.add("notable_blocks", scanNotableBlocks(level, player, player.blockPosition(), bRad));
         }
+    }
+
+    private static JsonObject topCountsJson(Map<String, Integer> counts, int maxEntries) {
+        List<Map.Entry<String, Integer>> sorted = new ArrayList<>(counts.entrySet());
+        sorted.sort((a, b) -> Integer.compare(b.getValue(), a.getValue()));
+        JsonObject out = new JsonObject();
+        int n = Math.min(maxEntries, sorted.size());
+        for (int i = 0; i < n; i++) {
+            out.addProperty(sorted.get(i).getKey(), sorted.get(i).getValue());
+        }
+        return out;
+    }
+
+    private static boolean isFullyOccludedBySolidBlock(Level level, Player observer, Entity target) {
+        Vec3 eye = observer.getEyePosition();
+        Vec3 center = target.getBoundingBox().getCenter();
+        BlockHitResult hit = level.clip(new ClipContext(eye, center, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, observer));
+        if (hit.getType() != HitResult.Type.BLOCK) return false;
+        BlockPos hp = hit.getBlockPos();
+        return level.getBlockState(hp).isSolidRender(level, hp);
     }
 
     private static JsonObject raycastPlayerLook(Level level, Player observer, double maxDist) {

@@ -27,7 +27,7 @@ final class McpToolSchemaRegistry {
         waitProps.add("diff_cursor", prop("string", "Optional cursor ID for computing incremental `state_diff` since the previous wakeup (e.g. 'sensory', 'brain', or 'default')."));
         waitProps.add("include_full_snapshot", prop("boolean", "Include full `world_snapshot` and verbose `learned_skills` catalog instead of compact diff-centric summary (default false)."));
         waitProps.add("include_audio", prop("boolean", "Include inline base64 audio blocks for recent `voice_utterance` events (capped at 2 per response; default true)."));
-        JsonObject eventTypesProp = prop("array", "Optional filter of event types (voice_utterance, voice_transcript, chat_message, server_message, peer_speech, peer_message, internal_signal, peripheral_sight, friend_state_changed, friend_action, friend_built, friend_died, fluid_contact, hostile_noticed, item_received, novel_block_seen, internal_pulse, curiosity_spark, boredom_impulse, self_goal_ready, task_completed, queue_completed, task_failed, task_stalled, queue_dropped, auto_respawned, auto_respawn_halted, autonomous_impulse, missing_skill, goal_completed, goal_failed, companion_died, action_stalled, uncollected_drops, field_stations_left, peer_sleeping, friend_activity_changed, ltm_place_entered, behavior_notice, damage_taken, script_error, brain_paused, brain_resumed, game_mode_changed, world_joined, world_left).");
+        JsonObject eventTypesProp = prop("array", "Optional filter of event types (voice_utterance, voice_transcript, chat_message, server_message, peer_speech, peer_message, internal_signal, peripheral_sight, friend_state_changed, friend_action, friend_built, friend_died, fluid_contact, hostile_noticed, item_received, novel_block_seen, internal_pulse, curiosity_spark, boredom_impulse, self_goal_ready, memory_consolidation_suggested, core_file_diverged, task_completed, queue_completed, task_failed, task_stalled, queue_dropped, auto_respawned, auto_respawn_halted, autonomous_impulse, missing_skill, goal_completed, goal_failed, companion_died, action_stalled, uncollected_drops, field_stations_left, peer_sleeping, friend_activity_changed, ltm_place_entered, behavior_notice, damage_taken, script_error, brain_paused, brain_resumed, game_mode_changed, world_joined, world_left).");
         JsonObject strItem = new JsonObject();
         strItem.addProperty("type", "string");
         eventTypesProp.add("items", strItem);
@@ -119,8 +119,8 @@ final class McpToolSchemaRegistry {
                 List.of("status", "switch_module", "set_params", "enqueue", "replace_queue", "clear_queue", "run_inline", "pause", "resume")));
         behProps.add("module", prop("string", "JS module path for switch_module or enqueue (e.g. 'behaviors/kernel', 'skills/<skill>', 'projects/<plan>', 'behaviors/universal_agent')."));
         behProps.add("params", freeObjectProp("Optional runtime parameters passed to the behavior/task `tick(ctx, params)` and stored in `WM.intention.params` (supports optional `stallTimeoutSec` 5-300 to override the 20s/35s `action_stalled` watchdog for slow/container work). Use action='set_params' to swap goals instantly without recompiling JS."));
-        behProps.add("priority", enumProp("string", "Priority label for action='enqueue' ('normal' or 'high').",
-                List.of("normal", "high")));
+        behProps.add("priority", enumProp("string", "Priority label for action='enqueue' ('high', 'normal', or 'low').",
+                List.of("high", "normal", "low")));
         behProps.add("source", enumProp("string", "Origin attribution for action='enqueue', 'switch_module', or 'set_params' ('self', 'friend', or 'system').",
                 List.of("self", "friend", "system")));
         behProps.add("interruptible", prop("boolean", "For action='enqueue': whether reactive interrupts may preempt this task (default true)."));
@@ -129,7 +129,7 @@ final class McpToolSchemaRegistry {
         taskItemProps.add("module", prop("string", "JS module path to execute."));
         taskItemProps.add("params", freeObjectProp("Optional parameters passed to task `tick(ctx, params)` (supports optional `stallTimeoutSec` 5-300 to override the 20s/35s `action_stalled` watchdog)."));
         taskItemProps.add("label", prop("string", "Optional task label stored in WM.intention."));
-        taskItemProps.add("priority", prop("string", "Optional priority label ('normal' or 'high')."));
+        taskItemProps.add("priority", prop("string", "Optional priority label ('high', 'normal', or 'low')."));
         taskItemProps.add("source", enumProp("string", "Optional task origin ('self', 'friend', or 'system').",
                 List.of("self", "friend", "system")));
         taskItemProps.add("interruptible", prop("boolean", "Whether reactive interrupts may preempt this task."));
@@ -154,11 +154,13 @@ final class McpToolSchemaRegistry {
         JsonObject scrProps = new JsonObject();
         addCompanionScopeProps(scrProps);
         scrProps.add("action", enumProp("string", "Script library & Skill Pack operation.",
-                List.of("list", "read", "write", "revert", "delete", "reload", "read_dts", "list_packs", "install_pack", "export_pack", "reset_tabula_rasa")));
+                List.of("list", "read", "write", "revert", "delete", "reload", "sync_core", "read_dts", "list_packs", "install_pack", "export_pack", "reset_tabula_rasa")));
         scrProps.add("module", prop("string", "Relative module path starting with 'skills/', 'queries/', 'projects/', 'motor/', 'cognition/', 'mechanics/', or 'behaviors/'."));
         scrProps.add("code", prop("string", "JavaScript source code when action='write' (validates & selectively hot-reloads non-disruptively without interrupting running modules or dropping queue state)."));
         scrProps.add("dry_run", prop("boolean", "For action='write': validate syntax/sandbox constraints only without writing to disk, creating backups, or reloading (default false)."));
         scrProps.add("summary", prop("string", "Optional 1-line summary for action='write' (stored as `// @skill:` or `// @query:` header)."));
+        scrProps.add("params", prop("string", "Parameter signature hint for action='write' (stored as `// @params:` header; required for runnable `skills/*` and `projects/*` unless annotated `// @library`)."));
+        scrProps.add("tier", prop("string", "Optional freeform tier label for action='write' (<=24 chars, stored as `// @tier:` header, e.g. 'primitive', 'composite', 'oneshot', 'library')."));
         scrProps.add("provides", prop("string", "Optional comma-separated capabilities for action='write' (stored as `// @provides:` header)."));
         scrProps.add("limits", prop("string", "Optional known limitations or notes for action='write' (stored as `// @limits:` header)."));
         scrProps.add("status_label", prop("string", "Optional custom label shown on companion's overhead indicator while writing/reloading script."));
@@ -239,8 +241,8 @@ final class McpToolSchemaRegistry {
         // 9. manage_memory
         JsonObject memProps = new JsonObject();
         addCompanionScopeProps(memProps);
-        memProps.add("action", enumProp("string", "Memory / PIANO AgentState, shared mod knowledge, internal signaling, or Spatial World Map operation.",
-                List.of("read", "save_waypoint", "remove_waypoint", "add_fact", "append_diary", "set_persona",
+        memProps.add("action", enumProp("string", "Memory / PIANO AgentState, shared mod knowledge, internal signaling, unified recall, or Spatial World Map operation.",
+                List.of("read", "recall", "save_waypoint", "remove_waypoint", "add_fact", "append_diary", "set_persona",
                         "add_self_goal", "upsert_self_goal", "remove_self_goal", "set_self_goals", "remove_promise", "set_promises",
                         "set_intention", "patch_mood", "patch_relationship", "patch_drives", "patch_temperament", "store_ltm", "query_ltm", "summarize_stm", "emit_signal",
                         "read_map", "upsert_zone", "upsert_poi", "remove_map_entry",
@@ -282,8 +284,11 @@ final class McpToolSchemaRegistry {
         JsonObject tagsProp = prop("array", "Optional keyword tags for action='store_ltm', 'upsert_knowledge' (<=8 tags), or goal/promise lists.");
         tagsProp.add("items", strItem);
         memProps.add("tags", tagsProp);
-        memProps.add("query", prop("string", "Search query for action='query_ltm' or 'query_knowledge' (supports multi-word tokenized matching)."));
-        memProps.add("limit", prop("integer", "Max results for query_ltm (default 10) or query_knowledge (default 8, max 16)."));
+        memProps.add("query", prop("string", "Search query for action='recall', 'query_ltm', or 'query_knowledge' (supports multi-word tokenized matching incl. 2-char mod terms)."));
+        JsonObject sourcesProp = prop("array", "Optional store filter for action='recall' (wm, stm, ltm, diary, world_map, mod_knowledge, skills, queries).");
+        sourcesProp.add("items", strItem.deepCopy());
+        memProps.add("sources", sourcesProp);
+        memProps.add("limit", prop("integer", "Max results for recall (1-25, default 10), query_ltm (default 10), or query_knowledge (default 8, max 16)."));
         memProps.add("behavior", prop("string", "Target behavior module for action='set_intention'."));
         memProps.add("expected_delta", freeObjectProp("Expected outcome monitor spec for action='set_intention'."));
         memProps.add("promise", prop("string", "Optional promise to append to WM.promises for action='set_intention'."));

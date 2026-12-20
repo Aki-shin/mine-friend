@@ -14,6 +14,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -30,6 +31,7 @@ final class JsTaskQueue {
 
     private record SourceHistoryEntry(String module, String label, String source, String outcome, double durationSec, long atMs) {}
 
+    private final Map<String, Long> lastDirectHistoryAtMs = new java.util.HashMap<>();
     private final ArrayDeque<JsBrainEngine.QueuedTask> queue = new ArrayDeque<>(MAX_TASK_QUEUE);
     private final ArrayDeque<SourceHistoryEntry> sourceHistory = new ArrayDeque<>(MAX_SOURCE_HISTORY);
     private volatile boolean queueEmpty = true;
@@ -95,6 +97,23 @@ final class JsTaskQueue {
         };
     }
 
+    static String normalizePriority(String raw) {
+        if (raw == null || raw.isBlank()) return "normal";
+        return switch (raw.trim().toLowerCase(Locale.ROOT)) {
+            case "critical", "urgent", "high" -> "high";
+            case "low" -> "low";
+            default -> "normal";
+        };
+    }
+
+    static int priorityRank(String raw) {
+        return switch (normalizePriority(raw)) {
+            case "high" -> 2;
+            case "low" -> 0;
+            default -> 1;
+        };
+    }
+
     private JsBrainEngine.QueuedTask buildTaskFromJson(JsonObject obj, String defaultSource) {
         String rawMod = obj != null && obj.has("module") && obj.get("module").isJsonPrimitive()
                 ? obj.get("module").getAsString()
@@ -112,9 +131,11 @@ final class JsTaskQueue {
         String label = (obj != null && obj.has("label") && obj.get("label").isJsonPrimitive() && !obj.get("label").getAsString().isBlank())
                 ? obj.get("label").getAsString().trim()
                 : mod;
-        String priority = (obj != null && obj.has("priority") && obj.get("priority").isJsonPrimitive() && !obj.get("priority").getAsString().isBlank())
-                ? obj.get("priority").getAsString().trim().toLowerCase(Locale.ROOT)
-                : "normal";
+        String priority = normalizePriority(
+                (obj != null && obj.has("priority") && obj.get("priority").isJsonPrimitive())
+                        ? obj.get("priority").getAsString()
+                        : null
+        );
         String rawSource = (obj != null && obj.has("source") && obj.get("source").isJsonPrimitive())
                 ? obj.get("source").getAsString()
                 : null;
@@ -131,23 +152,56 @@ final class JsTaskQueue {
         JsBrainEngine.QueuedTask task = buildTaskFromJson(taskObj, defaultSource);
         JsBrainEngine.QueuedTask headAfter;
         boolean headChanged;
+        String evictedMsg = null;
         synchronized (queue) {
             JsBrainEngine.QueuedTask prevHead = queue.peekFirst();
+            boolean respectUninterruptible = front && prevHead != null && !prevHead.interruptible();
+            boolean effectiveFront = front && !respectUninterruptible;
+            int incomingRank = priorityRank(task.priority());
             if (queue.size() >= MAX_TASK_QUEUE) {
-                if (!front) {
+                JsBrainEngine.QueuedTask tail = queue.peekLast();
+                if (effectiveFront || respectUninterruptible) {
+                    JsBrainEngine.QueuedTask evicted = queue.pollLast();
+                    if (evicted != null) evictedMsg = "Evicted tail task '" + evicted.label() + "' for front insert";
+                } else if (tail != null && queue.size() > 1 && incomingRank > priorityRank(tail.priority())) {
+                    JsBrainEngine.QueuedTask evicted = queue.pollLast();
+                    if (evicted != null) {
+                        evictedMsg = "Evicted lower-priority task '" + evicted.label() + "' (" + evicted.priority() + ") for '" + task.label() + "' (" + task.priority() + ")";
+                    }
+                } else {
                     throw new IllegalStateException("Task queue is full (max " + MAX_TASK_QUEUE + " tasks)");
                 }
-                queue.pollLast();
             }
-            if (front) {
+            if (queue.isEmpty()) {
                 queue.addFirst(task);
+            } else if (effectiveFront) {
+                queue.addFirst(task);
+            } else if (respectUninterruptible) {
+                List<JsBrainEngine.QueuedTask> tmp = new ArrayList<>(queue);
+                tmp.add(1, task);
+                queue.clear();
+                queue.addAll(tmp);
             } else {
-                queue.addLast(task);
+                // Keep running head [0] intact; insert into [1..n] preserving FIFO within priority tier.
+                List<JsBrainEngine.QueuedTask> tmp = new ArrayList<>(queue);
+                int insertAt = tmp.size();
+                for (int i = 1; i < tmp.size(); i++) {
+                    if (priorityRank(tmp.get(i).priority()) < incomingRank) {
+                        insertAt = i;
+                        break;
+                    }
+                }
+                tmp.add(insertAt, task);
+                queue.clear();
+                queue.addAll(tmp);
             }
             syncTrackedHeadLocked();
             headAfter = queue.peekFirst();
             headChanged = headAfter != null && (prevHead == null || !prevHead.id().equals(headAfter.id()));
             rebuildSourceHistoryCacheLocked();
+        }
+        if (evictedMsg != null) {
+            eventBus.logActivity(evictedMsg);
         }
         onQueueResetRecovery.run();
         eventBus.clearRepeatedActivity();
@@ -157,6 +211,34 @@ final class JsTaskQueue {
             st.syncQueueHeadIntention(headAfter.id(), headAfter.label(), headAfter.module(), headAfter.paramsJson());
         }
         return new EnqueueOutcome(task, headAfter, headChanged);
+    }
+
+    void recordDirectModuleHistory(String module, String source, String outcome, double durationSec, boolean isRepeat) {
+        if (module == null || module.isBlank()) return;
+        String cleanMod = moduleNormalizer.apply(module);
+        if (cleanMod.isBlank()) return;
+        String cleanSrc = normalizeSource(source, "self");
+        String cleanOutcome = (outcome == null || outcome.isBlank()) ? "ok" : outcome.trim().toLowerCase(Locale.ROOT);
+        long now = System.currentTimeMillis();
+        synchronized (queue) {
+            if (isRepeat) {
+                String tKey = cleanMod + "|" + cleanSrc + "|" + cleanOutcome;
+                Long prev = lastDirectHistoryAtMs.get(tKey);
+                if (prev != null && (now - prev) < 30_000L) {
+                    return;
+                }
+                if (lastDirectHistoryAtMs.size() > 64) {
+                    lastDirectHistoryAtMs.clear();
+                }
+                lastDirectHistoryAtMs.put(tKey, now);
+            }
+            while (sourceHistory.size() >= MAX_SOURCE_HISTORY) {
+                sourceHistory.pollFirst();
+            }
+            double roundedDur = Math.round(Math.max(0.0, durationSec) * 10.0) / 10.0;
+            sourceHistory.addLast(new SourceHistoryEntry(cleanMod, cleanMod, cleanSrc, cleanOutcome, roundedDur, now));
+            rebuildSourceHistoryCacheLocked();
+        }
     }
 
     void replace(JsonArray tasksArr) {

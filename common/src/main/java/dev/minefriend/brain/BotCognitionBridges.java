@@ -183,6 +183,57 @@ public final class BotCognitionBridges {
             if (st != null) st.setScratchValue(key, jsonVal);
         }
 
+        public void setScratchWithTtl(String key, String jsonVal, int ttlSec) {
+            if (state.readOnlyView) return;
+            AgentStateService st = state.agentState();
+            if (st != null) st.setScratchValue(key, jsonVal, ttlSec);
+        }
+
+        public void setDebug(String key, String jsonVal) {
+            if (state.readOnlyView) return;
+            AgentStateService st = state.agentState();
+            if (st != null) st.setDebugValue(key, jsonVal);
+        }
+
+        public String getDebug(String key) {
+            AgentStateService st = state.agentState();
+            return st != null ? st.getDebugValue(key) : "null";
+        }
+
+        public void clearDebug() {
+            if (state.readOnlyView) return;
+            AgentStateService st = state.agentState();
+            if (st != null) st.clearDebug();
+        }
+
+        public String dumpDebugJson() {
+            AgentStateService st = state.agentState();
+            return st != null ? st.dumpDebugJson() : "{}";
+        }
+
+        public String recallJson(String query, int limit) {
+            double x = state.player != null ? state.player.getX() : Double.NaN;
+            double y = state.player != null ? state.player.getY() : 64.0;
+            double z = state.player != null ? state.player.getZ() : Double.NaN;
+            String dim = state.currentDimension();
+            JsBrainEngine jb = state.jsBrain();
+            JsonObject res = dev.minefriend.memory.MemoryRecallService.recall(
+                    query,
+                    limit,
+                    null,
+                    dev.minefriend.memory.MemoryRecallService.JS_MAX_BYTES,
+                    2L,
+                    JsSandboxRuntime::isCurrentDeadlineExceeded,
+                    dim, x, y, z,
+                    state.agentState(),
+                    state.worldMap(),
+                    state.modKnowledge(),
+                    jb != null ? jb.getSkillCatalogService() : null,
+                    false // strictly non-blocking on 20Hz JS tick!
+            );
+            return BridgeTickState.COMPACT_GSON.toJson(res);
+        }
+
         public void pushStm(String kind, String text) {
             if (state.readOnlyView) return;
             AgentStateService st = state.agentState();

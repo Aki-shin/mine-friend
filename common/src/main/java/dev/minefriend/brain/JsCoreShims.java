@@ -133,6 +133,73 @@ final class JsCoreShims {
             module.exports = { Status, selector, sequence, parallel, when, use };
             """;
 
+    static final String CORE_CORO_JS = """
+            var CANCEL_SENTINEL = Object.freeze({ __mfCancel: true });
+
+            function isCancel(err) {
+                return err === CANCEL_SENTINEL || !!(err && typeof err === "object" && err.__mfCancel === true);
+            }
+
+            function* sleepTicks(n) {
+                var left = Math.floor(Number(n) || 0);
+                while (left > 0) {
+                    var chunk = left > 600 ? 600 : left;
+                    yield { waitTicks: chunk };
+                    left -= chunk;
+                }
+            }
+
+            function* until(predFn, maxTicks) {
+                var limit = Math.max(1, Math.floor(Number(maxTicks) || 200));
+                for (var i = 0; i < limit; i++) {
+                    if (predFn()) return true;
+                    yield;
+                }
+                return !!predFn();
+            }
+
+            function* runTickModule(mod, ctx, params, maxTicks) {
+                var limit = Math.max(1, Math.floor(Number(maxTicks) || 600));
+                var fn = (typeof mod === "function") ? mod : (mod && typeof mod.tick === "function" ? function(c, p) { return mod.tick(c, p); } : null);
+                if (!fn) return "FAILURE";
+                for (var i = 0; i < limit; i++) {
+                    var res = String(fn(ctx, params || {}));
+                    if (res === "SUCCESS" || res === "FAILURE") return res;
+                    yield;
+                }
+                return "FAILURE";
+            }
+
+            function* retry(genFactory, maxAttempts, delayTicks) {
+                var attempts = Math.max(1, Math.floor(Number(maxAttempts) || 2));
+                var delay = Math.max(0, Math.floor(Number(delayTicks) || 0));
+                var lastErr = null;
+                for (var a = 0; a < attempts; a++) {
+                    try {
+                        var res = yield* genFactory(a);
+                        if (res !== "FAILURE" && res !== false) return res;
+                    } catch (e) {
+                        if (isCancel(e)) throw e;
+                        lastErr = e;
+                    }
+                    if (a + 1 < attempts && delay > 0) {
+                        yield* sleepTicks(delay);
+                    }
+                }
+                if (lastErr !== null) throw lastErr;
+                return "FAILURE";
+            }
+
+            module.exports = {
+                CANCEL_SENTINEL: CANCEL_SENTINEL,
+                isCancel: isCancel,
+                sleepTicks: sleepTicks,
+                until: until,
+                runTickModule: runTickModule,
+                retry: retry
+            };
+            """;
+
     static final String CORE_CONTEXT_JS = """
             function safeJsonParse(raw, fallback) {
                 if (raw === null || raw === undefined) return fallback;
@@ -245,9 +312,29 @@ final class JsCoreShims {
                         var parsed = safeJsonParse(bridge.state.getScratch(String(key)), null);
                         return parsed === null ? fallback : parsed;
                     },
-                    setScratch: function(key, val) {
-                        invalidateWmCache();
-                        bridge.state.setScratch(String(key), val === undefined ? "null" : JSON.stringify(val));
+                    setScratch: function(key, val, ttlSec) {
+                        var k = String(key);
+                        var isDbg = k.slice(-4) === "_dbg" || k.slice(0, 4) === "dbg_";
+                        if (!isDbg) invalidateWmCache();
+                        var encoded = val === undefined ? "null" : JSON.stringify(val);
+                        if (typeof ttlSec === "number" && ttlSec > 0 && typeof bridge.state.setScratchWithTtl === "function") {
+                            bridge.state.setScratchWithTtl(k, encoded, Math.floor(ttlSec));
+                        } else {
+                            bridge.state.setScratch(k, encoded);
+                        }
+                    },
+                    ns: function(prefix) {
+                        var pfx = String(prefix || "");
+                        if (pfx && pfx.charAt(pfx.length - 1) !== ":" && pfx.charAt(pfx.length - 1) !== "_") pfx += ":";
+                        return {
+                            get: function(k, fb) { return stateApi.getScratch(pfx + String(k), fb); },
+                            set: function(k, v, ttl) { stateApi.setScratch(pfx + String(k), v, ttl); },
+                            del: function(k) { stateApi.setScratch(pfx + String(k), null); }
+                        };
+                    },
+                    recall: function(query, limit) {
+                        if (!bridge.state || typeof bridge.state.recallJson !== "function") return { ok: false, results: [] };
+                        return safeJsonParse(bridge.state.recallJson(String(query || ""), typeof limit === "number" ? Math.floor(limit) : 8), { ok: false, results: [] });
                     },
                     pushStm: function(kind, text) {
                         invalidateWmCache();
@@ -478,6 +565,29 @@ final class JsCoreShims {
                     }
                 };
 
+                var debugApi = {
+                    get: function(key, fallback) {
+                        if (!bridge.state || typeof bridge.state.getDebug !== "function") return fallback;
+                        var parsed = safeJsonParse(bridge.state.getDebug(String(key)), null);
+                        return parsed === null ? fallback : parsed;
+                    },
+                    set: function(key, val) {
+                        if (!bridge.state || typeof bridge.state.setDebug !== "function") return;
+                        bridge.state.setDebug(String(key), val === undefined ? "null" : JSON.stringify(val));
+                    },
+                    del: function(key) {
+                        if (!bridge.state || typeof bridge.state.setDebug !== "function") return;
+                        bridge.state.setDebug(String(key), "null");
+                    },
+                    clear: function() {
+                        if (bridge.state && typeof bridge.state.clearDebug === "function") bridge.state.clearDebug();
+                    },
+                    dump: function() {
+                        if (!bridge.state || typeof bridge.state.dumpDebugJson !== "function") return {};
+                        return safeJsonParse(bridge.state.dumpDebugJson(), {});
+                    }
+                };
+
                 var ctx = {
                     self: bridge.self,
                     friend: bridge.friend,
@@ -489,6 +599,7 @@ final class JsCoreShims {
                     recipes: recipesApi,
                     knowledge: knowledgeApi,
                     state: stateApi,
+                    debug: debugApi,
                     map: mapApi,
                     events: eventsApi,
                     listSkills: function() {
@@ -722,6 +833,25 @@ final class JsCoreShims {
                     }
                 };
 
+                var readOnlyDebugApi = {
+                    get: function(key, fallback) {
+                        if (!bridge.state || typeof bridge.state.getDebug !== "function") return fallback;
+                        var parsed = safeJsonParse(bridge.state.getDebug(String(key)), null);
+                        return parsed === null ? fallback : parsed;
+                    },
+                    dump: function() {
+                        if (!bridge.state || typeof bridge.state.dumpDebugJson !== "function") return {};
+                        return safeJsonParse(bridge.state.dumpDebugJson(), {});
+                    }
+                };
+
+                var readOnlyStateApi = {
+                    recall: function(query, limit) {
+                        if (!bridge.state || typeof bridge.state.recallJson !== "function") return { ok: false, results: [] };
+                        return safeJsonParse(bridge.state.recallJson(String(query || ""), typeof limit === "number" ? Math.floor(limit) : 8), { ok: false, results: [] });
+                    }
+                };
+
                 var ctx = {
                     self: bridge.self,
                     friend: bridge.friend,
@@ -731,7 +861,9 @@ final class JsCoreShims {
                     nav: bridge.nav,
                     recipes: recipesApi,
                     knowledge: readOnlyKnowledgeApi,
+                    debug: readOnlyDebugApi,
                     map: readOnlyMapApi,
+                    recall: readOnlyStateApi.recall,
                     listSkills: function() {
                         return (typeof __listSkillModules === "function") ? safeJsonParse(__listSkillModules(), []) : [];
                     },

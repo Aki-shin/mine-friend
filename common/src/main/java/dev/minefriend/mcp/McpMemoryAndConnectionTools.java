@@ -335,6 +335,37 @@ final class McpMemoryAndConnectionTools {
                 res.add("results", mem.queryLtm(query, dim, coords[0], coords[1], coords[2], limit));
                 yield McpAuthAndSessionGuard.toolTextSuccess(res);
             }
+            case "recall" -> {
+                String query = McpAuthAndSessionGuard.strArg(args, "query", McpAuthAndSessionGuard.strArg(args, "text", ""));
+                int limit = McpAuthAndSessionGuard.intArg(args, "limit", 10);
+                java.util.Set<String> sources = null;
+                if (args.has("sources") && args.get("sources").isJsonArray()) {
+                    sources = new java.util.LinkedHashSet<>();
+                    for (JsonElement el : args.getAsJsonArray("sources")) {
+                        if (el != null && el.isJsonPrimitive()) sources.add(el.getAsString());
+                    }
+                }
+                double[] coords = resolveCurrentCoords(comp, Double.NaN, Double.NaN, Double.NaN);
+                String dim = resolveCurrentDimension(comp, "");
+                WorldMapService wm = comp != null ? comp.getWorldMap() : runtime.getWorldMap();
+                JsBrainEngine jb = comp != null ? comp.getJsBrain() : runtime.getJsBrain();
+                JsonObject res = dev.minefriend.memory.MemoryRecallService.recall(
+                        query,
+                        limit,
+                        sources,
+                        dev.minefriend.memory.MemoryRecallService.MCP_MAX_BYTES,
+                        0L,
+                        null,
+                        dim,
+                        coords[0], coords[1], coords[2],
+                        mem,
+                        wm,
+                        runtime.getModKnowledge(),
+                        jb != null ? jb.getSkillCatalogService() : null,
+                        true
+                );
+                yield McpAuthAndSessionGuard.toolTextSuccess(res);
+            }
             case "summarize_stm" -> {
                 String summary = McpAuthAndSessionGuard.strArg(args, "text", "");
                 int keep = McpAuthAndSessionGuard.intArg(args, "keep_recent", 8);

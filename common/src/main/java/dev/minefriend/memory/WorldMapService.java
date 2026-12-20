@@ -900,6 +900,129 @@ public final class WorldMapService {
         }
     }
 
+    public record LandmarkHit(String id, String kind, String name, String dimension, double x, double y, double z, String note) {}
+    public record NearestLandmarksResult(List<String> insideZones, List<LandmarkHit> landmarks) {}
+    public record RecallMapSnapshot(JsonArray zones, JsonArray containers, JsonArray pois) {}
+
+    public NearestLandmarksResult findNearestLandmarks(String dimension, double x, double y, double z, int maxCount) {
+        String normDim = normalizeDim(dimension);
+        List<String> inside = new ArrayList<>();
+        List<LandmarkHit> candidates = new ArrayList<>();
+        collectLandmarksLocal(normDim, x, y, z, inside, candidates);
+        if (sharedLayer != null) {
+            sharedLayer.collectLandmarksLocal(normDim, x, y, z, inside, candidates);
+        }
+        // Deduplicate inside zones case-insensitively
+        List<String> uniqueInside = new ArrayList<>();
+        for (String zId : inside) {
+            boolean dup = false;
+            for (String existing : uniqueInside) {
+                if (existing.equalsIgnoreCase(zId)) {
+                    dup = true;
+                    break;
+                }
+            }
+            if (!dup) uniqueInside.add(zId);
+        }
+        candidates.sort(Comparator.comparingDouble(l -> {
+            double dx = l.x() - x;
+            double dy = l.y() - y;
+            double dz = l.z() - z;
+            return dx * dx + dy * dy + dz * dz;
+        }));
+        if (maxCount > 0 && candidates.size() > maxCount) {
+            candidates = candidates.subList(0, maxCount);
+        }
+        return new NearestLandmarksResult(List.copyOf(uniqueInside), List.copyOf(candidates));
+    }
+
+    private synchronized void collectLandmarksLocal(
+            String normDim,
+            double x, double y, double z,
+            List<String> insideOut,
+            List<LandmarkHit> candidatesOut
+    ) {
+        int ix = (int) Math.floor(x);
+        int iy = (int) Math.floor(y);
+        int iz = (int) Math.floor(z);
+        JsonArray zones = root.getAsJsonArray("zones");
+        if (zones != null) {
+            for (JsonElement el : zones) {
+                if (el == null || !el.isJsonObject()) continue;
+                JsonObject zObj = el.getAsJsonObject();
+                String zDim = normalizeDim(strOr(zObj, "dimension", "minecraft:overworld"));
+                if (!normDim.isEmpty() && !zDim.equals(normDim)) continue;
+                String id = strOr(zObj, "id", "zone");
+                if (pointInsideZone(zObj, ix, iy, iz)) {
+                    insideOut.add(id);
+                }
+                int[] ent = readIntVec3(zObj.get("entrance"));
+                double lx, ly, lz;
+                if (ent != null) {
+                    lx = ent[0];
+                    ly = ent[1];
+                    lz = ent[2];
+                } else {
+                    int[] mn = readIntVec3(zObj.get("min"));
+                    int[] mx = readIntVec3(zObj.get("max"));
+                    if (mn == null || mx == null) continue;
+                    lx = (mn[0] + mx[0]) * 0.5;
+                    ly = (mn[1] + mx[1]) * 0.5;
+                    lz = (mn[2] + mx[2]) * 0.5;
+                }
+                candidatesOut.add(new LandmarkHit(id, strOr(zObj, "kind", "zone"), id, zDim, lx, ly, lz, strOr(zObj, "note", "")));
+            }
+        }
+        JsonArray pois = root.getAsJsonArray("pois");
+        if (pois != null) {
+            for (JsonElement el : pois) {
+                if (el == null || !el.isJsonObject()) continue;
+                JsonObject pObj = el.getAsJsonObject();
+                if (boolOr(pObj, "depleted", false)) continue;
+                String pDim = normalizeDim(strOr(pObj, "dimension", "minecraft:overworld"));
+                if (!normDim.isEmpty() && !pDim.equals(normDim)) continue;
+                String id = strOr(pObj, "id", "poi");
+                int[] pos = readIntVec3(pObj.get("pos"));
+                double px = pos != null ? pos[0] : intOr(pObj, "x", 0);
+                double py = pos != null ? pos[1] : intOr(pObj, "y", 64);
+                double pz = pos != null ? pos[2] : intOr(pObj, "z", 0);
+                candidatesOut.add(new LandmarkHit(id, strOr(pObj, "kind", "poi"), id, pDim, px, py, pz, strOr(pObj, "note", "")));
+            }
+        }
+    }
+
+    public RecallMapSnapshot snapshotRecallEntries() {
+        JsonArray zones = new JsonArray();
+        JsonArray containers = new JsonArray();
+        JsonArray pois = new JsonArray();
+        copyRecallArraysLocal(zones, containers, pois);
+        if (sharedLayer != null) {
+            sharedLayer.copyRecallArraysLocal(zones, containers, pois);
+        }
+        return new RecallMapSnapshot(zones, containers, pois);
+    }
+
+    private synchronized void copyRecallArraysLocal(JsonArray zOut, JsonArray cOut, JsonArray pOut) {
+        JsonArray z = root.getAsJsonArray("zones");
+        if (z != null) {
+            for (JsonElement el : z) {
+                if (el != null && el.isJsonObject()) zOut.add(el.deepCopy());
+            }
+        }
+        JsonArray c = root.getAsJsonArray("containers");
+        if (c != null) {
+            for (JsonElement el : c) {
+                if (el != null && el.isJsonObject()) cOut.add(el.deepCopy());
+            }
+        }
+        JsonArray p = root.getAsJsonArray("pois");
+        if (p != null) {
+            for (JsonElement el : p) {
+                if (el != null && el.isJsonObject()) pOut.add(el.deepCopy());
+            }
+        }
+    }
+
     private static void trimContainersLocked(JsonArray containers) {
         while (containers.size() > MAX_CONTAINERS) {
             int evictIdx = -1;

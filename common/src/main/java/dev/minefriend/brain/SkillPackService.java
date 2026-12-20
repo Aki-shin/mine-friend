@@ -186,9 +186,15 @@ public final class SkillPackService {
         int upgradedCount = 0;
         int unchangedCount = 0;
         int skippedCustomCount = 0;
+        JsonArray skippedProtected = new JsonArray();
 
         for (String relPath : spec.files()) {
             if (!isSafePackRelPath(relPath)) continue;
+            if (DefaultBrainLibrary.isProtectedCoreRelPath(relPath)) {
+                skippedProtected.add(relPath);
+                Constants.LOG.warn("Skill pack '{}' attempted to touch protected core file '{}' — skipped.", packId, relPath);
+                continue;
+            }
             String content = spec.readFile(relPath);
             Path targetFile = workspaceDir.resolve(relPath).normalize();
             if (targetFile.getParent() != null) {
@@ -277,6 +283,9 @@ public final class SkillPackService {
         res.addProperty("upgraded_files", upgradedCount);
         res.addProperty("unchanged_files", unchangedCount);
         res.addProperty("skipped_custom", skippedCustomCount);
+        if (!skippedProtected.isEmpty()) {
+            res.add("skipped_protected", skippedProtected);
+        }
         res.addProperty("default_behavior", spec.defaultBehavior());
         res.add("cognition_hooks", hooksArr);
         if (knowledgeMerge != null) {

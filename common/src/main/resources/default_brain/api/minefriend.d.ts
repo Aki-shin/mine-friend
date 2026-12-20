@@ -1,4 +1,4 @@
-// Auto-generated TypeScript definitions for MineFriend v3.8.2 (Option A Living Mind + Player Action Feed + Canonical Fluids + Creative/Adventure).
+// Auto-generated TypeScript definitions for MineFriend v3.9.0 (Core Protection + Coroutines + Scene/Horizon Sensor + Unified Recall + Option A Living Mind).
 // Pragmatic Perception: near-field (`<= 12m`) `getBlockId`/`getFluidAt`, `NavComputeApi`, and `friend.pos`/`distance` are directly readable without `"occluded"` raycast blocks;
 // `scanBlocks`/`scanSurfaceBlocks`/`scanBlockEntities`/`scanDistinctBlocks` filter by `hasExposedFace` (blocks buried ore X-ray while keeping open caves/trees/structures visible);
 // `hostile_noticed`, `novel_block_seen`, `item_received`, and `friend_state_changed` use visual LOS to prevent underground cave spam.
@@ -9,10 +9,17 @@
 //   Time-slice large area scans/work across ticks using cursor/state indices or batch sizes of 24-64 columns/blocks per tick.
 //
 // IMPORTANT RHINO 1.7.15 ES6 SYNTAX CONSTRAINTS:
-//   SUPPORTED: var/let/const, arrow functions, template strings (`...`), destructuring (`const { Status } = require(...)`).
-//   CAVEAT: `let` and `const` are transpiled to function-scoped `var` outside strings (`normalizeConstLetOutsideStrings`), so
-//     (a) block shadowing (`if { const x = 2 }`) overwrites outer `x`, (b) `for (let i = 0; ...)` closures capture the shared `var i`,
-//     and (c) template `${...}` expressions are NOT rewritten. Prefer `var` or IIFE/helper functions for loop closures.
+//   SUPPORTED: var/let/const, arrow functions, template strings (`...`), destructuring (`const { Status } = require(...)`),
+//     AND ES6 GENERATORS (`function*`, `yield`, `yield*`) for linear coroutine tasks in `behaviors/kernel.js`!
+//   CAVEAT: Both our `normalizeConstLetOutsideStrings` rewriter AND Rhino 1.7.15 itself break `let` closures inside `for` loops
+//     (producing `3,3,3`). Prefer `var` or IIFE/helper functions for loop closures.
+//   COROUTINE CAVEAT:
+//     - On `replace_queue` / `clear_queue` / `timeoutSec`, `kernel.js` cancels via `gen.throw(coro.CANCEL_SENTINEL)` with a bounded
+//       `params.cancelBudgetTicks` (default 60, range 1..100). If you wrap `yield` in `try { ... } catch (e)`, ALWAYS rethrow:
+//       `if (coro.isCancel(e)) throw e;`.
+//     - On `front=true` enqueue, the previous task is SUSPENDED (generator + per-task `state` preserved) and resumed when the urgent task finishes.
+//     - Avoid tail-recursive `yield* f()` (hits interpreter depth 256); use iterative `while` loops instead.
+//     - `yield { waitTicks: N }` clamps N to `[1..600]` (still counts against `timeoutSec`; pass `params.stallTimeoutSec` for long waits).
 //   NOT SUPPORTED (compile error!): optional chaining (`?.`), nullish coalescing (`??`), object spread (`{...obj}`), ES6 `class`, function default params (`fn(x = 1)`), `async`/`await`.
 
 declare function require(moduleId: string): any;
@@ -967,8 +974,57 @@ export interface QueryContext {
     byType(recipeTypeFilter: string, query?: string, maxResults?: number): RecipeInfoView[];
   };
   readonly knowledge: BotContext["knowledge"];
+  readonly debug: { get(key: string, fallback?: any): any; dump(): Record<string, any> };
   readonly map: WorldMapReadOnlyApi;
   readonly wm: BotContext["wm"];
+  recall(query: string, limit?: number): RecallResultView;
   listSkills(): string[];
   listQueries(): string[];
 }
+
+export interface CoreCoroModule {
+  readonly CANCEL_SENTINEL: { readonly __mfCancel: true };
+  isCancel(err: any): boolean;
+  sleepTicks(n: number): Generator<{ waitTicks: number }, void, any>;
+  until(predFn: () => boolean, maxTicks?: number): Generator<undefined, boolean, any>;
+  runTickModule(mod: any, ctx: BotContext, params?: any, maxTicks?: number): Generator<undefined, "SUCCESS" | "FAILURE", any>;
+  retry<T>(genFactory: (attempt: number) => Generator<any, T, any>, maxAttempts?: number, delayTicks?: number): Generator<any, T | "FAILURE", any>;
+}
+
+export interface DebugBufferApi {
+  get(key: string, fallback?: any): any;
+  set(key: string, val: any): void;
+  del(key: string): void;
+  clear(): void;
+  dump(): Record<string, any>;
+}
+
+export interface ScratchNamespaceApi {
+  get(key: string, fallback?: any): any;
+  set(key: string, val: any, ttlSec?: number): void;
+  del(key: string): void;
+}
+
+export interface RecallResultView {
+  readonly ok: boolean;
+  readonly query: string;
+  readonly total_matched: number;
+  readonly count: number;
+  readonly truncated?: boolean;
+  readonly partial_budget?: boolean;
+  readonly results: Array<{
+    readonly store: "wm" | "stm" | "ltm" | "diary" | "world_map" | "mod_knowledge" | "skills" | "queries";
+    readonly id: string;
+    readonly score: number;
+    readonly snippet: string;
+    readonly meta?: Record<string, any>;
+  }>;
+}
+
+// v3.9.0 extra APIs available on `ctx`:
+//   ctx.state.setScratch(key, val, ttlSec?)   // protected: sys:*, pack:*, cognition_hooks, lm_*; *_dbg/dbg_* route to ctx.debug
+//   ctx.state.ns(prefix)                      // returns ScratchNamespaceApi
+//   ctx.state.recall(query, limit?)           // zero-disk-I/O 8-store recall (<= 6KB, 2ms soft budget)
+//   ctx.debug                                 // non-persisted 32x1KB ring buffer (zero wm.json/wmVersion churn)
+//   ctx.sensors.getSceneJson()                // 1s-cached compass scene + 96m horizon (<= 2KB UTF-8)
+//   require("core/coro")                      // pure control-flow coroutine helpers (tabula_rasa safe)

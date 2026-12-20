@@ -150,9 +150,15 @@ final class McpWorldAndScriptTools {
         }
 
         JsonObject snap = null;
+        boolean needSceneNow = includeFull || !batch.isEmpty();
         try {
-            snap = runtime.buildCurrentWorldSnapshot(comp, 20, includeFull ? 8 : 0);
+            snap = runtime.buildCurrentWorldSnapshot(comp, 20, includeFull ? 8 : 0, needSceneNow);
         } catch (Throwable ignored) {
+        }
+        String sceneSig = "";
+        if (snap != null && snap.has("_scene_sig") && snap.get("_scene_sig").isJsonPrimitive()) {
+            sceneSig = snap.get("_scene_sig").getAsString();
+            snap.remove("_scene_sig");
         }
 
         Set<String> learnedIds = McpAuthAndSessionGuard.extractLearnedSkillIds(jb);
@@ -229,10 +235,15 @@ final class McpWorldAndScriptTools {
                     JsonObject fullB = guard.buildEnrichedBottleneck(st, jb, 10, extractActivePlayerNames(snap, batch));
                     payload.add("cognitive_bottleneck", fullB);
                     if (dt != null && jb != null) {
-                        String sn = fullB.has("skill_names") ? fullB.get("skill_names").toString() : null;
+                        String sn = jb.getCompactSkillsIndexHash();
                         JsonObject apObj = jb.getActiveParamsObject();
                         dt.recordSentHashes(diffCursor, sn, apObj != null ? apObj.toString() : "{}");
                     }
+                }
+                if (dt != null && !sceneSig.isEmpty()) {
+                    dt.recordSentSceneSig(diffCursor, sceneSig);
+                    String secKey = extractSceneSectorKey(snap);
+                    if (!secKey.isEmpty()) dt.recordSentSceneSectorKey(diffCursor, secKey);
                 }
                 if (snap != null) {
                     if (jb != null) {
@@ -241,12 +252,23 @@ final class McpWorldAndScriptTools {
                     payload.add("world_snapshot", snap);
                 }
             } else if (batch.isEmpty()) {
-                payload.add("status_summary", buildCompactStatusSummary(snap, comp, st, jb));
+                JsonObject statusSum = buildCompactStatusSummary(snap, comp, st, jb);
+                String curSecKey = extractSceneSectorKey(snap);
+                if (dt != null && !curSecKey.isEmpty() && !curSecKey.equals(dt.getLastSceneSectorKey(diffCursor))) {
+                    var scRes = runtime.buildSceneOnMainThread(comp);
+                    if (scRes != null) {
+                        if (dt.shouldEmitScene(diffCursor, scRes.signature())) {
+                            statusSum.add("scene", scRes.scene());
+                        }
+                        dt.recordSentSceneSectorKey(diffCursor, curSecKey);
+                    }
+                }
+                payload.add("status_summary", statusSum);
             } else {
                 if (st != null) {
                     payload.add("cognitive_bottleneck", buildCompactBottleneck(st, jb, snap, batch, 6, dt, diffCursor));
                 }
-                payload.add("world_summary", buildCompactWorldSummary(snap, jb, dt, diffCursor));
+                payload.add("world_summary", buildCompactWorldSummary(snap, sceneSig, jb, dt, diffCursor));
             }
         }
 
@@ -286,7 +308,10 @@ final class McpWorldAndScriptTools {
 
         int entityRad = McpAuthAndSessionGuard.intArg(args, "entity_radius", 24);
         int blockRad = McpAuthAndSessionGuard.intArg(args, "block_radius", 10);
-        JsonObject snap = runtime.buildCurrentWorldSnapshot(comp, entityRad, blockRad);
+        JsonObject snap = runtime.buildCurrentWorldSnapshot(comp, entityRad, blockRad, true);
+        if (snap != null) {
+            snap.remove("_scene_sig");
+        }
         if (jb != null) {
             snap.add("brain", jb.getStatusJson());
         }
@@ -668,8 +693,22 @@ final class McpWorldAndScriptTools {
         Path base = (comp != null ? comp.getWorkspaceDir() : runtime.getConfig().getBaseDir()).normalize();
 
         return switch (action) {
-            case "list" -> McpAuthAndSessionGuard.toolTextSuccess(jb.getStatusJson());
+            case "list" -> {
+                JsonObject out = jb.getStatusJson();
+                out.add("catalog", jb.buildLearnedSkillsCatalogJson());
+                yield McpAuthAndSessionGuard.toolTextSuccess(out);
+            }
             case "reload" -> McpAuthAndSessionGuard.toolTextSuccess(jb.rebuildRuntime());
+            case "sync_core" -> {
+                try {
+                    JsonObject syncRes = DefaultBrainLibrary.syncProtectedCoreFiles(base);
+                    jb.refreshDivergedCoreFiles();
+                    syncRes.add("brain", jb.rebuildRuntime());
+                    yield McpAuthAndSessionGuard.toolTextSuccess(syncRes);
+                } catch (SecurityException se) {
+                    yield McpAuthAndSessionGuard.toolError(se.getMessage());
+                }
+            }
             case "read" -> {
                 Path target = McpAuthAndSessionGuard.resolveSafeScriptPath(base, McpAuthAndSessionGuard.strArg(args, "module", ""));
                 if (!Files.exists(target)) yield McpAuthAndSessionGuard.toolError("Script does not exist: " + target);
@@ -681,28 +720,55 @@ final class McpWorldAndScriptTools {
             case "write" -> {
                 String modArg = McpAuthAndSessionGuard.strArg(args, "module", "");
                 Path target = McpAuthAndSessionGuard.resolveSafeScriptPath(base, modArg);
-                String normMod = modArg.trim().replace('\\', '/');
-                while (normMod.startsWith("/")) normMod = normMod.substring(1);
+                DefaultBrainLibrary.assertNoSymlinkEscape(base, target);
+                String normMod = base.toAbsolutePath().normalize().relativize(target.toAbsolutePath().normalize()).toString().replace('\\', '/');
+                if (DefaultBrainLibrary.isProtectedCoreRelPath(normMod)) {
+                    yield McpAuthAndSessionGuard.toolError(
+                            "Protected core file '" + normMod + "' cannot be modified via manage_scripts. Extend via reflexes, fallback, skills/*, or cognition/* hooks, or call action='sync_core' to restore defaults.");
+                }
                 boolean isQueryScript = normMod.startsWith("queries/");
 
                 String code = McpAuthAndSessionGuard.strArg(args, "code", "");
                 if (code.isBlank()) yield McpAuthAndSessionGuard.toolError("code cannot be empty for action='write'");
+                var existingMeta = dev.minefriend.brain.JsSkillCatalogService.scanModuleSource(code);
                 String summary = McpAuthAndSessionGuard.strArg(args, "summary", "").trim();
                 String provides = McpAuthAndSessionGuard.strArg(args, "provides", "").trim();
+                String paramsDoc = McpAuthAndSessionGuard.strArg(args, "params", "").trim();
+                String tierDoc = McpAuthAndSessionGuard.strArg(args, "tier", "").trim();
                 String limits = McpAuthAndSessionGuard.strArg(args, "limits", "").trim();
                 StringBuilder finalCode = new StringBuilder();
-                if (!summary.isEmpty() && !code.contains("@skill:") && !code.contains("@query:")) {
+                if (!summary.isEmpty() && existingMeta.summary.isEmpty() && existingMeta.querySummary.isEmpty()) {
                     finalCode.append(isQueryScript ? "// @query: " : "// @skill: ")
                             .append(summary.replace('\n', ' ')).append('\n');
                 }
-                if (!provides.isEmpty() && !code.contains("@provides:")) {
+                if (!paramsDoc.isEmpty() && existingMeta.paramsHint.isEmpty()) {
+                    finalCode.append("// @params: ").append(paramsDoc.replace('\n', ' ')).append('\n');
+                }
+                if (!provides.isEmpty() && existingMeta.provides.isEmpty()) {
                     finalCode.append("// @provides: ").append(provides.replace('\n', ' ')).append('\n');
                 }
-                if (!limits.isEmpty() && !code.contains("@limits:")) {
+                if (!tierDoc.isEmpty() && existingMeta.tier.isEmpty()) {
+                    finalCode.append("// @tier: ").append(tierDoc.replace('\n', ' ')).append('\n');
+                }
+                if (!limits.isEmpty() && existingMeta.limits.isEmpty()) {
                     finalCode.append("// @limits: ").append(limits.replace('\n', ' ')).append('\n');
                 }
                 finalCode.append(code);
                 String finalSrc = finalCode.toString();
+
+                // Enforce @params doc on runnable skills/* and projects/* (exempt @library, motor/*, mechanics/*, etc.)
+                var parsedMeta = dev.minefriend.brain.JsSkillCatalogService.scanModuleSource(finalSrc);
+                boolean isLibraryDoc = parsedMeta.isLibrary || "library".equalsIgnoreCase(parsedMeta.tier);
+                boolean requiresParamsDoc = (normMod.startsWith("skills/") || normMod.startsWith("projects/")) && !isLibraryDoc;
+                if (requiresParamsDoc && parsedMeta.paramsHint.isEmpty()) {
+                    yield McpAuthAndSessionGuard.toolError(
+                            "Missing // @params: header (or 'params' arg). Add '// @params: { ... }' (or '// @params: {}' if parameterless, or '// @library' for helper libraries).");
+                }
+                JsonArray warnings = new JsonArray();
+                if (normMod.startsWith("mechanics/") && !isLibraryDoc && parsedMeta.paramsHint.isEmpty()) {
+                    warnings.add("missing_params_doc");
+                }
+
                 String syntaxErr = jb.validateModuleSource(normMod, finalSrc);
                 if (syntaxErr != null) {
                     yield McpAuthAndSessionGuard.toolError("Script syntax validation failed (file NOT written): " + syntaxErr);
@@ -713,6 +779,7 @@ final class McpWorldAndScriptTools {
                     dryRes.addProperty("dry_run", true);
                     dryRes.addProperty("valid", true);
                     dryRes.addProperty("module", normMod);
+                    if (!warnings.isEmpty()) dryRes.add("warnings", warnings);
                     yield McpAuthAndSessionGuard.toolTextSuccess(dryRes);
                 }
                 if (comp != null) {
@@ -726,17 +793,22 @@ final class McpWorldAndScriptTools {
                 JsonObject status = jb.reloadSingleOrValidateModule(normMod);
                 status.addProperty("written_file", target.toAbsolutePath().toString());
                 status.addProperty("has_backup", Files.exists(bak));
+                if (!warnings.isEmpty()) status.add("warnings", warnings);
                 yield McpAuthAndSessionGuard.toolTextSuccess(status);
             }
             case "revert" -> {
                 String modArg = McpAuthAndSessionGuard.strArg(args, "module", "");
                 Path target = McpAuthAndSessionGuard.resolveSafeScriptPath(base, modArg);
+                DefaultBrainLibrary.assertNoSymlinkEscape(base, target);
+                String normMod = base.toAbsolutePath().normalize().relativize(target.toAbsolutePath().normalize()).toString().replace('\\', '/');
+                if (DefaultBrainLibrary.isProtectedCoreRelPath(normMod)) {
+                    yield McpAuthAndSessionGuard.toolError(
+                            "Protected core file '" + normMod + "' cannot be reverted via manage_scripts. Use action='sync_core'.");
+                }
                 Path bak = target.resolveSibling(target.getFileName().toString() + ".bak");
                 if (!Files.exists(bak)) {
                     yield McpAuthAndSessionGuard.toolError("No backup (.bak) exists for module: " + modArg);
                 }
-                String normMod = modArg.trim().replace('\\', '/');
-                while (normMod.startsWith("/")) normMod = normMod.substring(1);
                 String bakSource = Files.readString(bak, StandardCharsets.UTF_8);
                 String syntaxErr = jb.validateModuleSource(normMod, bakSource);
                 if (syntaxErr != null) {
@@ -751,13 +823,18 @@ final class McpWorldAndScriptTools {
                 yield McpAuthAndSessionGuard.toolTextSuccess(status);
             }
             case "delete" -> {
-                String rawMod = McpAuthAndSessionGuard.strArg(args, "module", "").trim().replace('\\', '/');
-                while (rawMod.startsWith("/")) rawMod = rawMod.substring(1);
+                String rawModArg = McpAuthAndSessionGuard.strArg(args, "module", "");
+                Path target = McpAuthAndSessionGuard.resolveSafeScriptPath(base, rawModArg);
+                DefaultBrainLibrary.assertNoSymlinkEscape(base, target);
+                String rawMod = base.toAbsolutePath().normalize().relativize(target.toAbsolutePath().normalize()).toString().replace('\\', '/');
+                if (DefaultBrainLibrary.isProtectedCoreRelPath(rawMod)) {
+                    yield McpAuthAndSessionGuard.toolError(
+                            "Protected core file '" + rawMod + "' cannot be deleted via manage_scripts.");
+                }
                 if (!rawMod.startsWith("projects/") && !rawMod.startsWith("skills/")
                         && !rawMod.startsWith("queries/") && !rawMod.startsWith("behaviors/")) {
                     yield McpAuthAndSessionGuard.toolError("action='delete' is allowed only for 'projects/', 'skills/', 'queries/', or custom 'behaviors/' scripts.");
                 }
-                Path target = McpAuthAndSessionGuard.resolveSafeScriptPath(base, rawMod);
                 if (!Files.exists(target)) yield McpAuthAndSessionGuard.toolError("Script does not exist: " + target);
                 String modId = rawMod.endsWith(".js") ? rawMod.substring(0, rawMod.length() - 3) : rawMod;
                 Files.delete(target);
@@ -1087,18 +1164,29 @@ final class McpWorldAndScriptTools {
         return McpAuthAndSessionGuard.toolTextSuccess(result);
     }
 
+    private static String extractSceneSectorKey(JsonObject snap) {
+        if (snap == null || !snap.has("self") || !snap.get("self").isJsonObject()) return "";
+        JsonObject self = snap.getAsJsonObject("self");
+        if (!self.has("pos") || !self.get("pos").isJsonArray()) return "";
+        JsonArray pos = self.getAsJsonArray("pos");
+        if (pos.size() < 3) return "";
+        int sx = ((int) Math.floor(pos.get(0).getAsDouble())) >> 4;
+        int sy = ((int) Math.floor(pos.get(1).getAsDouble())) >> 4;
+        int sz = ((int) Math.floor(pos.get(2).getAsDouble())) >> 4;
+        String dim = snap.has("dimension") && snap.get("dimension").isJsonPrimitive() ? snap.get("dimension").getAsString() : "";
+        String biome = snap.has("biome") && snap.get("biome").isJsonPrimitive() ? snap.get("biome").getAsString() : "";
+        return dim + "|" + sx + "," + sy + "," + sz + "|" + biome;
+    }
+
     private JsonObject buildCompactBottleneck(AgentStateService st, JsBrainEngine jb, JsonObject snap,
                                               List<GameEvent> batch, int recentStmCount, StateDiffTracker dt, String diffCursor) {
         JsonObject b = st.buildCognitiveBottleneckJson(recentStmCount, extractActivePlayerNames(snap, batch));
         if (jb != null) {
-            JsonArray names = new JsonArray();
-            for (String id : McpAuthAndSessionGuard.extractLearnedSkillIds(jb)) {
-                names.add(id);
-            }
-            if (dt == null || dt.shouldEmitSkillNames(diffCursor, names.toString())) {
-                b.add("skill_names", names);
+            JsonArray idx = jb.buildCompactSkillsIndexJson();
+            if (dt == null || dt.shouldEmitSkillNames(diffCursor, idx.toString())) {
+                b.add("skills_index", idx);
             } else {
-                b.addProperty("skill_names_unchanged", true);
+                b.addProperty("skills_index_unchanged", true);
             }
         }
         return b;
@@ -1185,6 +1273,12 @@ final class McpWorldAndScriptTools {
             s.addProperty("task_queue_size", jb.getTaskQueueSize());
             JsonObject qHead = jb.getTaskQueueHeadSummary();
             if (qHead != null) s.add("task_queue_head", qHead);
+            List<String> div = jb.getDivergedCoreFiles();
+            if (!div.isEmpty()) {
+                JsonArray da = new JsonArray();
+                for (String f : div) da.add(f);
+                s.add("diverged_core_files", da);
+            }
         }
         if (st != null) {
             s.addProperty("goal", st.getActiveGoalText());
@@ -1198,7 +1292,7 @@ final class McpWorldAndScriptTools {
         return s;
     }
 
-    private static JsonObject buildCompactWorldSummary(JsonObject snap, JsBrainEngine jb,
+    private static JsonObject buildCompactWorldSummary(JsonObject snap, String sceneSig, JsBrainEngine jb,
                                                        StateDiffTracker dt, String diffCursor) {
         JsonObject w = new JsonObject();
         if (snap != null) {
@@ -1208,6 +1302,17 @@ final class McpWorldAndScriptTools {
                     "friend", "presence"
             }) {
                 if (snap.has(k)) w.add(k, snap.get(k));
+            }
+            if (snap.has("scene") && snap.get("scene").isJsonObject()) {
+                if (dt == null || sceneSig == null || sceneSig.isEmpty() || dt.shouldEmitScene(diffCursor, sceneSig)) {
+                    w.add("scene", snap.get("scene"));
+                    if (dt != null) {
+                        String secKey = extractSceneSectorKey(snap);
+                        if (!secKey.isEmpty()) dt.recordSentSceneSectorKey(diffCursor, secKey);
+                    }
+                } else {
+                    w.addProperty("scene_unchanged", true);
+                }
             }
             if (snap.has("self") && snap.get("self").isJsonObject()) {
                 JsonObject srcSelf = snap.getAsJsonObject("self");
@@ -1227,6 +1332,12 @@ final class McpWorldAndScriptTools {
                 JsonObject ne = snap.getAsJsonObject("nearby_entities");
                 if (ne.has("hostiles")) {
                     w.add("nearby_hostiles", ne.get("hostiles"));
+                }
+                if (ne.has("creatures_summary")) {
+                    w.add("creatures_summary", ne.get("creatures_summary"));
+                }
+                if (ne.has("drops_summary")) {
+                    w.add("drops_summary", ne.get("drops_summary"));
                 }
             }
             if (snap.has("nearby_companions") && snap.get("nearby_companions").isJsonArray()
@@ -1249,6 +1360,12 @@ final class McpWorldAndScriptTools {
             }
             w.addProperty("brain_profile", jb.getBrainProfile());
             w.addProperty("last_tick_ms", jb.getLastTickMs());
+            List<String> div = jb.getDivergedCoreFiles();
+            if (!div.isEmpty()) {
+                JsonArray da = new JsonArray();
+                for (String f : div) da.add(f);
+                w.add("diverged_core_files", da);
+            }
             JsonObject ap = jb.getActiveParamsObject();
             if (ap != null) {
                 String apStr = ap.toString();

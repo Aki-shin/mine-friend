@@ -1317,4 +1317,32 @@ public final class BotSensorsApi {
         }
         return out.toArray(new BotHardwareBridge.PlayerView[0]);
     }
+
+    private transient String cachedSceneKey = "";
+    private transient long cachedSceneAtMs = 0L;
+    private transient String cachedSceneJson = "{}";
+
+    public String getSceneJson() {
+        if (state.level == null || state.player == null) {
+            return "{}";
+        }
+        if (JsSandboxRuntime.isCurrentDeadlineExceeded()) {
+            return cachedSceneJson != null ? cachedSceneJson : "{}";
+        }
+        long now = System.currentTimeMillis();
+        String key = state.currentDimension() + "|"
+                + (((int) Math.floor(state.player.getX())) >> 1) + ","
+                + (((int) Math.floor(state.player.getY())) >> 1) + ","
+                + (((int) Math.floor(state.player.getZ())) >> 1);
+        if (key.equals(cachedSceneKey) && (now - cachedSceneAtMs) < 1_000L && cachedSceneJson != null) {
+            return cachedSceneJson;
+        }
+        var res = dev.minefriend.world.SceneSensorService.buildScene(
+                state.level, state.player, state.worldMap(), state.agentState());
+        String encoded = BridgeTickState.COMPACT_GSON.toJson(res.scene());
+        this.cachedSceneKey = key;
+        this.cachedSceneAtMs = now;
+        this.cachedSceneJson = encoded;
+        return encoded;
+    }
 }

@@ -240,6 +240,50 @@ public final class StateDiffTracker {
             return size() > MAX_CURSORS;
         }
     };
+    private final Map<String, String> lastSceneSigByCursor = new LinkedHashMap<>(16, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, String> eldest) {
+            return size() > MAX_CURSORS;
+        }
+    };
+    private final Map<String, String> lastSceneSectorKeyByCursor = new LinkedHashMap<>(16, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, String> eldest) {
+            return size() > MAX_CURSORS;
+        }
+    };
+
+    public boolean shouldEmitScene(String rawCursor, String signature) {
+        if (signature == null || signature.isEmpty()) return false;
+        String cursor = (rawCursor == null || rawCursor.isBlank()) ? "default" : rawCursor.trim();
+        synchronized (baselines) {
+            String prev = lastSceneSigByCursor.put(cursor, signature);
+            return !Objects.equals(prev, signature);
+        }
+    }
+
+    public void recordSentSceneSig(String rawCursor, String signature) {
+        if (signature == null || signature.isEmpty()) return;
+        String cursor = (rawCursor == null || rawCursor.isBlank()) ? "default" : rawCursor.trim();
+        synchronized (baselines) {
+            lastSceneSigByCursor.put(cursor, signature);
+        }
+    }
+
+    public String getLastSceneSectorKey(String rawCursor) {
+        String cursor = (rawCursor == null || rawCursor.isBlank()) ? "default" : rawCursor.trim();
+        synchronized (baselines) {
+            return lastSceneSectorKeyByCursor.getOrDefault(cursor, "");
+        }
+    }
+
+    public void recordSentSceneSectorKey(String rawCursor, String sectorKey) {
+        if (sectorKey == null || sectorKey.isEmpty()) return;
+        String cursor = (rawCursor == null || rawCursor.isBlank()) ? "default" : rawCursor.trim();
+        synchronized (baselines) {
+            lastSceneSectorKeyByCursor.put(cursor, sectorKey);
+        }
+    }
 
     public long getMaxFriendActionSeq(String rawCursor) {
         String cursor = (rawCursor == null || rawCursor.isBlank()) ? "default" : rawCursor.trim();

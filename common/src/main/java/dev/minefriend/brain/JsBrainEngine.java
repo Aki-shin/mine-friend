@@ -179,6 +179,39 @@ public final class JsBrainEngine {
     private final ConcurrentHashMap<String, String> moduleCodeHashes = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Long> repeatedOutcomeThrottleMs = new ConcurrentHashMap<>();
     private volatile long behaviorPausedAtMs = 0L;
+    private volatile List<String> divergedCoreFiles = List.of();
+    private volatile boolean executingCancellingTask = false;
+    private volatile String cancellingFromTimeoutTaskId = "";
+    private final AtomicLong kernelResetEpoch = new AtomicLong(1L);
+    private final AtomicLong cancelAbortEpoch = new AtomicLong(0L);
+    private final ConcurrentHashMap<String, AtomicLong> moduleRevisions = new ConcurrentHashMap<>();
+
+    public List<String> getDivergedCoreFiles() {
+        return divergedCoreFiles;
+    }
+
+    public List<String> refreshDivergedCoreFiles() {
+        List<String> found = DefaultBrainLibrary.detectDivergedCoreFiles(workspaceDir);
+        this.divergedCoreFiles = List.copyOf(found);
+        return this.divergedCoreFiles;
+    }
+
+    public void hardResetCoroutines() {
+        this.kernelResetEpoch.incrementAndGet();
+        this.executingCancellingTask = false;
+    }
+
+    public JsSkillCatalogService getSkillCatalogService() {
+        return skillCatalogService;
+    }
+
+    public JsonArray buildCompactSkillsIndexJson() {
+        return skillCatalogService.buildCompactSkillsIndexJson(skillStatsService);
+    }
+
+    public String getCompactSkillsIndexHash() {
+        return skillCatalogService.getCompactSkillsIndexHash(skillStatsService);
+    }
 
     static boolean isAllowedSandboxClass(String rawName) {
         return JsSandboxRuntime.isAllowedSandboxClass(rawName);
@@ -228,6 +261,17 @@ public final class JsBrainEngine {
 
         Path externalPacksDir = resolveExternalPacksRoot(workspaceDir);
         DefaultBrainLibrary.ensureUnpacked(workspaceDir, config.getBrainProfile(), externalPacksDir, modKnowledgeOrNull);
+        List<String> diverged = refreshDivergedCoreFiles();
+        if (!diverged.isEmpty()) {
+            JsonObject divData = new JsonObject();
+            JsonArray fArr = new JsonArray();
+            for (String f : diverged) fArr.add(f);
+            divData.add("files", fArr);
+            eventBus.publish("core_file_diverged",
+                    "Protected core file(s) diverged from bundled v" + DefaultBrainLibrary.MANIFEST_VERSION
+                            + ": " + String.join(", ", diverged) + ". Call manage_scripts(action='sync_core') to update safely.",
+                    divData);
+        }
         Path initBehPath = (this.activeBehaviorName != null && !this.activeBehaviorName.isBlank())
                 ? resolveSafeWorkspaceJsPath(normalizeModuleId(this.activeBehaviorName)) : null;
         if (initBehPath == null || !Files.exists(initBehPath)) {
@@ -453,6 +497,7 @@ public final class JsBrainEngine {
                 for (String inv : rt.pendingInvalidations) {
                     if (rt.pendingInvalidations.remove(inv)) {
                         rt.moduleCache.remove(inv);
+                        moduleRevisions.computeIfAbsent(inv, k -> new AtomicLong(0L)).incrementAndGet();
                         hadInvalidation = true;
                     }
                 }
@@ -477,6 +522,8 @@ public final class JsBrainEngine {
                 long behaviorStartNs = System.nanoTime();
                 this.executingQueuedTask = false;
                 this.executingReflexName = null;
+                this.executingCancellingTask = false;
+                this.cancellingFromTimeoutTaskId = "";
                 try (Context cx = JsSandboxRuntime.enterExplicitContext(tickBudget, behaviorStartNs)) {
                     rt.warmedUp = true;
                     Object jsCtx = getOrWrapContext(cx, rt, bridge);
@@ -484,6 +531,8 @@ public final class JsBrainEngine {
                     Object statusObj = invokeNodeTick(cx, rt.rootScope, rt.rootNode, jsCtx, paramsObj);
                     this.executingQueuedTask = false;
                     this.executingReflexName = null;
+                    this.executingCancellingTask = false;
+                    this.cancellingFromTimeoutTaskId = "";
                     lastStatus = statusObj != null ? Context.toString(statusObj) : "NONE";
                     if (!this.holdErrorAfterRollback) {
                         lastRuntimeError = null;
@@ -501,8 +550,25 @@ public final class JsBrainEngine {
                     this.executingReflexName = null;
                     boolean wasQueuedTask = this.executingQueuedTask;
                     this.executingQueuedTask = false;
+                    boolean wasCancelling = this.executingCancellingTask;
+                    String wasCancellingTimeoutId = this.cancellingFromTimeoutTaskId;
+                    this.executingCancellingTask = false;
+                    this.cancellingFromTimeoutTaskId = "";
                     bridge.resetAll();
                     String msg = e.getMessage() != null ? e.getMessage() : e.toString();
+
+                    if (wasCancelling) {
+                        this.cancelAbortEpoch.incrementAndGet();
+                        if (wasCancellingTimeoutId != null && !wasCancellingTimeoutId.isEmpty()
+                                && wasCancellingTimeoutId.equals(taskQueue.getTrackedHeadTaskId())) {
+                            taskQueue.failCurrentFromJs("Coroutine finally aborted after timeout: " + msg);
+                            if (getTaskQueueSize() == 0) {
+                                resetActiveBranchToIdle();
+                            }
+                        }
+                        eventBus.logActivity("Aborted coroutine finally cleanup after error/timeout: " + msg);
+                        return;
+                    }
 
                     if (e instanceof JsSandboxRuntime.QueryTimeoutError && isTruncatedSlice) {
                         if (consecutiveTruncatedTimeouts.incrementAndGet() < 5) {
@@ -533,6 +599,7 @@ public final class JsBrainEngine {
                     if (failedReflex == null && wasQueuedTask && "behaviors/kernel".equals(activeBehaviorName) && getTaskQueueSize() > 0
                             && (e instanceof JsSandboxRuntime.QueryTimeoutError || consecutiveTickErrors + 1 >= 3)) {
                         Constants.LOG.warn("JS queued task aborted in {}: {}", activeBehaviorName, msg);
+                        hardResetCoroutines();
                         taskQueue.failCurrentFromJs("Tick aborted: " + msg);
                         if (getTaskQueueSize() == 0) {
                             resetActiveBranchToIdle();
@@ -610,12 +677,15 @@ public final class JsBrainEngine {
                 }
             }
         } finally {
+            this.executingCancellingTask = false;
+            this.cancellingFromTimeoutTaskId = "";
             this.lastTickMs = Math.round(((System.nanoTime() - wallStartNs) / 1_000_000.0) * 100.0) / 100.0;
         }
     }
 
     private void performAutoRollback(String causeMsg) {
         synchronized (compileLock) {
+            hardResetCoroutines();
             clearTaskQueueWithNotice("auto_rollback");
             String prevBeh = this.activeBehaviorName;
             boolean switchedToKernel = !"behaviors/kernel".equals(prevBeh) || this.inlineScriptOverride != null;
@@ -1046,6 +1116,7 @@ public final class JsBrainEngine {
     }
 
     public JsonArray clearTaskQueueWithNotice(String reason) {
+        hardResetCoroutines();
         List<JsTaskQueue.DroppedTaskSummary> dropped = taskQueue.clearAndReturnDropped(reason);
         JsonArray arr = droppedToJsonArray(dropped);
         if (!dropped.isEmpty()) {
@@ -1073,6 +1144,7 @@ public final class JsBrainEngine {
     }
 
     public void clearTaskQueueSilently() {
+        hardResetCoroutines();
         taskQueue.clearSilently();
     }
 
@@ -1217,6 +1289,9 @@ public final class JsBrainEngine {
                     return res;
                 }
                 rt.pendingInvalidations.addAll(toInvalidate);
+                for (String dep : toInvalidate) {
+                    moduleRevisions.computeIfAbsent(dep, k -> new AtomicLong(0L)).incrementAndGet();
+                }
                 resetCircuitBreaker();
                 for (String dep : toInvalidate) {
                     if (dep.startsWith("cognition/")) {
@@ -1330,6 +1405,45 @@ public final class JsBrainEngine {
             }
         });
 
+        ScriptableObject.putProperty(scopeRef, "__recordCancellingTask", new BaseFunction() {
+            @Override
+            public Object call(Context innerCx, Scriptable scope, Scriptable thisObj, Object[] args) {
+                if (!readOnly) {
+                    boolean active = args.length > 0 && Context.toBoolean(args[0]);
+                    executingCancellingTask = active;
+                    cancellingFromTimeoutTaskId = (active && args.length >= 2 && args[1] != null
+                            && !(args[1] instanceof dev.minefriend.shaded.mozilla.javascript.Undefined))
+                            ? Context.toString(args[1])
+                            : "";
+                }
+                return null;
+            }
+        });
+
+        ScriptableObject.putProperty(scopeRef, "__getKernelResetEpoch", new BaseFunction() {
+            @Override
+            public Object call(Context innerCx, Scriptable scope, Scriptable thisObj, Object[] args) {
+                return (double) kernelResetEpoch.get();
+            }
+        });
+
+        ScriptableObject.putProperty(scopeRef, "__getCancelAbortEpoch", new BaseFunction() {
+            @Override
+            public Object call(Context innerCx, Scriptable scope, Scriptable thisObj, Object[] args) {
+                return (double) cancelAbortEpoch.get();
+            }
+        });
+
+        ScriptableObject.putProperty(scopeRef, "__getModuleRevision", new BaseFunction() {
+            @Override
+            public Object call(Context innerCx, Scriptable scope, Scriptable thisObj, Object[] args) {
+                if (args.length == 0 || args[0] == null) return 0.0;
+                String m = normalizeModuleId(Context.toString(args[0]));
+                AtomicLong rev = moduleRevisions.get(m);
+                return rev != null ? (double) rev.get() : 0.0;
+            }
+        });
+
         ScriptableObject.putProperty(scopeRef, "__listSkillModules", new BaseFunction() {
             @Override
             public Object call(Context innerCx, Scriptable scope, Scriptable thisObj, Object[] args) {
@@ -1371,6 +1485,7 @@ public final class JsBrainEngine {
             ScriptableObject.putProperty(scopeRef, "__queueComplete", new BaseFunction() {
                 @Override
                 public Object call(Context innerCx, Scriptable scope, Scriptable thisObj, Object[] args) {
+                    if (executingCancellingTask) return false;
                     String out = (args.length > 0 && args[0] != null) ? Context.toString(args[0]) : "";
                     boolean done = taskQueue.completeCurrentFromJs(out);
                     executingQueuedTask = false;
@@ -1380,6 +1495,7 @@ public final class JsBrainEngine {
             ScriptableObject.putProperty(scopeRef, "__queueFail", new BaseFunction() {
                 @Override
                 public Object call(Context innerCx, Scriptable scope, Scriptable thisObj, Object[] args) {
+                    if (executingCancellingTask) return false;
                     String r = (args.length > 0 && args[0] != null) ? Context.toString(args[0]) : "failed";
                     boolean done = taskQueue.failCurrentFromJs(r);
                     executingQueuedTask = false;
@@ -1406,10 +1522,14 @@ public final class JsBrainEngine {
                             if (Double.isFinite(d) && d > 0.0) durMs = Math.round(d);
                         }
                         if (!directMod.isEmpty()) {
+                            String prevSrc = activeDirectModuleSource;
+                            double durSec = durMs / 1000.0;
                             if ("ok".equals(outcome) || "success".equals(outcome)) {
                                 recordSkillSuccess(directMod, durMs);
+                                taskQueue.recordDirectModuleHistory(directMod, prevSrc, "ok", durSec, false);
                             } else if ("code".equals(outcome) || "timeout".equals(outcome) || "stall".equals(outcome) || "env".equals(outcome)) {
                                 recordSkillFailure(directMod, outcome, reason);
+                                taskQueue.recordDirectModuleHistory(directMod, prevSrc, outcome, durSec, false);
                             }
                         }
                     }
@@ -1417,6 +1537,22 @@ public final class JsBrainEngine {
                     activeDirectModuleSource = "self";
                     activeBranchName = "kernel/idle";
                     passiveBranch = true;
+                    return true;
+                }
+            });
+            ScriptableObject.putProperty(scopeRef, "__recordDirectModuleHistory", new BaseFunction() {
+                @Override
+                public Object call(Context innerCx, Scriptable scope, Scriptable thisObj, Object[] args) {
+                    if (args.length < 2 || args[0] == null || args[1] == null) return false;
+                    String mod = normalizeModuleId(Context.toString(args[0]));
+                    String outcome = Context.toString(args[1]).trim().toLowerCase(Locale.ROOT);
+                    long durMs = 0L;
+                    if (args.length >= 3 && args[2] != null) {
+                        double d = Context.toNumber(args[2]);
+                        if (Double.isFinite(d) && d > 0.0) durMs = Math.round(d);
+                    }
+                    boolean isRepeat = args.length >= 4 && Context.toBoolean(args[3]);
+                    taskQueue.recordDirectModuleHistory(mod, activeDirectModuleSource, outcome, durMs / 1000.0, isRepeat);
                     return true;
                 }
             });
@@ -1565,6 +1701,11 @@ public final class JsBrainEngine {
         if (effectiveCogErr != null) {
             obj.addProperty("last_cognition_error", effectiveCogErr);
         }
+        if (!divergedCoreFiles.isEmpty()) {
+            JsonArray divArr = new JsonArray();
+            for (String f : divergedCoreFiles) divArr.add(f);
+            obj.add("diverged_core_files", divArr);
+        }
         obj.add("available_motor", listJsModules("motor"));
         obj.add("available_cognition", listJsModules("cognition"));
         obj.add("available_mechanics", listJsModules("mechanics"));
@@ -1592,44 +1733,7 @@ public final class JsBrainEngine {
 
 
     public JsonArray buildQueriesCatalogJson() {
-        JsonArray catalog = new JsonArray();
-        Path dir = workspaceDir.resolve("queries").normalize();
-        if (!Files.isDirectory(dir)) return catalog;
-        try (Stream<Path> s = Files.walk(dir, 3)) {
-            for (Path p : s.filter(f -> Files.isRegularFile(f) && f.getFileName().toString().endsWith(".js")).sorted().limit(256).toList()) {
-                String relInFolder = dir.relativize(p).toString().replace('\\', '/');
-                String relNoExt = relInFolder.substring(0, relInFolder.length() - 3);
-                String summary = "";
-                String paramsHint = "";
-                try (var reader = Files.newBufferedReader(p, StandardCharsets.UTF_8)) {
-                    for (int lineNo = 0; lineNo < 16; lineNo++) {
-                        String line = reader.readLine();
-                        if (line == null) break;
-                        String trimmed = line.trim();
-                        if (trimmed.startsWith("//")) {
-                            String body = trimmed.substring(2).trim();
-                            if (body.startsWith("@query:")) {
-                                summary = body.substring(7).trim();
-                            } else if (body.startsWith("@skill:") && summary.isEmpty()) {
-                                summary = body.substring(7).trim();
-                            } else if (body.startsWith("@params:")) {
-                                paramsHint = body.substring(8).trim();
-                            }
-                        } else if (!trimmed.isEmpty() && !trimmed.startsWith("/*") && !trimmed.startsWith("*")) {
-                            break;
-                        }
-                    }
-                } catch (IOException ignored) {
-                }
-                JsonObject entry = new JsonObject();
-                entry.addProperty("module", "queries/" + relNoExt);
-                if (!summary.isEmpty()) entry.addProperty("summary", summary);
-                if (!paramsHint.isEmpty()) entry.addProperty("params", paramsHint);
-                catalog.add(entry);
-            }
-        } catch (IOException ignored) {
-        }
-        return catalog;
+        return skillCatalogService.buildQueriesCatalogJson();
     }
 
     public JsonObject executeReadOnlyQuery(
@@ -1836,11 +1940,11 @@ public final class JsBrainEngine {
         ArrayDeque<String> callerStack = activeModuleCallerStack.get();
         String caller = (callerStack != null && !callerStack.isEmpty()) ? callerStack.peekLast() : null;
         if (caller != null && !caller.equals(id) && reverseDeps != null
-                && !"core/bt".equals(id) && !"core/context".equals(id)) {
+                && !"core/bt".equals(id) && !"core/context".equals(id) && !"core/coro".equals(id)) {
             reverseDeps.computeIfAbsent(id, k -> ConcurrentHashMap.newKeySet()).add(caller);
         }
         if (moduleCache.containsKey(id)) {
-            if (loadedModules != null && !"core/bt".equals(id) && !"core/context".equals(id)) {
+            if (loadedModules != null && !"core/bt".equals(id) && !"core/context".equals(id) && !"core/coro".equals(id)) {
                 loadedModules.add(id);
             }
             return moduleCache.get(id);
@@ -1866,6 +1970,11 @@ public final class JsBrainEngine {
                 Object ctxCore = evaluateCommonJsModule(cx, scope, "core/context.js", JsCoreShims.CORE_CONTEXT_JS);
                 moduleCache.put(id, ctxCore);
                 return ctxCore;
+            }
+            if ("core/coro".equals(id)) {
+                Object coroCore = evaluateCommonJsModule(cx, scope, "core/coro.js", JsCoreShims.CORE_CORO_JS);
+                moduleCache.put(id, coroCore);
+                return coroCore;
             }
 
             Path filePath = resolveSafeWorkspaceJsPath(id);

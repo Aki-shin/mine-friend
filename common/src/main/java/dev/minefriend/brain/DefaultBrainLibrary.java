@@ -34,7 +34,7 @@ import java.util.concurrent.ConcurrentHashMap;
 public final class DefaultBrainLibrary {
 
     public static final String MANIFEST_FILE = ".core_manifest.json";
-    public static final String MANIFEST_VERSION = "3.8.2";
+    public static final String MANIFEST_VERSION = "3.9.0";
     private static final Gson PRETTY_GSON = new GsonBuilder().setPrettyPrinting().create();
 
     public record ManifestState(
@@ -58,7 +58,127 @@ public final class DefaultBrainLibrary {
             "cognition/pipeline.js"
     );
 
+    private static final Set<String> PROTECTED_CORE_FILES_LOWER = Set.of(
+            "behaviors/kernel.js",
+            "api/minefriend.d.ts"
+    );
+
     private DefaultBrainLibrary() {}
+
+    /**
+     * Returns true for immutable core files that neither MCP scripts nor external packs may overwrite.
+     * Keeps {@code behaviors/body_reflexes.js} and {@code cognition/pipeline.js} customizable.
+     */
+    public static boolean isProtectedCoreRelPath(String rawRelPath) {
+        if (rawRelPath == null || rawRelPath.isBlank()) {
+            return false;
+        }
+        String norm = rawRelPath.trim().replace('\\', '/');
+        while (norm.startsWith("/")) norm = norm.substring(1);
+        // Normalize internal ".", "..", and empty segments cleanly (blocks behaviors/./kernel.js, behaviors/sub/../kernel.js, behaviors//kernel.js).
+        String normalized;
+        try {
+            normalized = Path.of(norm).normalize().toString().replace('\\', '/');
+        } catch (Exception e) {
+            return false;
+        }
+        while (normalized.startsWith("./")) normalized = normalized.substring(2);
+        while (normalized.startsWith("/")) normalized = normalized.substring(1);
+        String lower = normalized.toLowerCase(Locale.ROOT);
+        if (PROTECTED_CORE_FILES_LOWER.contains(lower)) {
+            return true;
+        }
+        if (!lower.endsWith(".js") && !lower.endsWith(".ts")) {
+            return PROTECTED_CORE_FILES_LOWER.contains(lower + ".js");
+        }
+        return false;
+    }
+
+    public static void assertNoSymlinkEscape(Path baseDir, Path target) {
+        Path normBase = baseDir.toAbsolutePath().normalize();
+        Path normTarget = target.toAbsolutePath().normalize();
+        if (!normTarget.startsWith(normBase)) {
+            throw new SecurityException("Path escapes workspace: " + normTarget);
+        }
+        Path cur = normBase;
+        Path rel = normBase.relativize(normTarget);
+        for (int i = 0; i < rel.getNameCount(); i++) {
+            cur = cur.resolve(rel.getName(i));
+            if (Files.isSymbolicLink(cur)) {
+                throw new SecurityException("Refusing to traverse symlinked path: " + cur);
+            }
+        }
+    }
+
+    public static List<String> detectDivergedCoreFiles(Path baseDir) {
+        if (baseDir == null) return List.of();
+        List<String> diverged = new ArrayList<>();
+        for (String relPath : List.of("behaviors/kernel.js", "api/minefriend.d.ts")) {
+            try {
+                Path target = baseDir.resolve(relPath);
+                if (!Files.isRegularFile(target) || Files.isSymbolicLink(target)) {
+                    diverged.add(relPath);
+                    continue;
+                }
+                String bundled = readBundledResource(relPath);
+                String disk = Files.readString(target, StandardCharsets.UTF_8);
+                if (!sha256Normalized(disk).equals(sha256Normalized(bundled))) {
+                    diverged.add(relPath);
+                }
+            } catch (IOException e) {
+                diverged.add(relPath);
+            }
+        }
+        return diverged;
+    }
+
+    public static JsonObject syncProtectedCoreFiles(Path baseDir) throws IOException {
+        ensureWorkspaceDirectories(baseDir);
+        ManifestState prev = readManifestState(baseDir);
+        Map<String, String> nextHashes = new LinkedHashMap<>(prev.fileHashes());
+        JsonArray synced = new JsonArray();
+        JsonArray unchanged = new JsonArray();
+        JsonArray backups = new JsonArray();
+        Path normBase = baseDir.toAbsolutePath().normalize();
+
+        for (String relPath : List.of("behaviors/kernel.js", "api/minefriend.d.ts")) {
+            Path target = normBase.resolve(relPath).normalize();
+            assertNoSymlinkEscape(normBase, target);
+            Path backup = target.resolveSibling(target.getFileName().toString() + ".custom.bak");
+            assertNoSymlinkEscape(normBase, backup);
+
+            String bundled = readBundledResource(relPath);
+            String bundledHash = sha256Normalized(bundled);
+            if (Files.isRegularFile(target)) {
+                String disk = Files.readString(target, StandardCharsets.UTF_8);
+                String diskHash = sha256Normalized(disk);
+                if (diskHash.equals(bundledHash)) {
+                    nextHashes.put(relPath, bundledHash);
+                    unchanged.add(relPath);
+                    continue;
+                }
+                if (!Files.exists(backup)) {
+                    Files.copy(target, backup, StandardCopyOption.REPLACE_EXISTING);
+                    backups.add(relPath + ".custom.bak");
+                }
+            }
+            if (target.getParent() != null) {
+                Files.createDirectories(target.getParent());
+            }
+            dev.minefriend.memory.AtomicFileStore.writeUtf8Atomic(target, bundled);
+            nextHashes.put(relPath, bundledHash);
+            synced.add(relPath);
+        }
+
+        writeManifestState(baseDir, MANIFEST_VERSION, prev.installedPacks(), prev.cognitionHooks(), nextHashes);
+        JsonObject out = new JsonObject();
+        out.addProperty("ok", true);
+        out.add("synced", synced);
+        out.add("unchanged", unchanged);
+        out.add("backups", backups);
+        out.addProperty("manifest_version", MANIFEST_VERSION);
+        return out;
+    }
 
     public static List<String> getBundledKernelPaths() {
         return BUNDLED_KERNEL_FILES;

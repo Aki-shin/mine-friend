@@ -743,6 +743,10 @@ public final class MineFriendRuntime {
     }
 
     public JsonObject buildCurrentWorldSnapshot(CompanionInstance target, int entityRadius, int blockRadius) throws Exception {
+        return buildCurrentWorldSnapshot(target, entityRadius, blockRadius, true);
+    }
+
+    public JsonObject buildCurrentWorldSnapshot(CompanionInstance target, int entityRadius, int blockRadius, boolean includeScene) throws Exception {
         MinecraftServer srv = this.activeServer;
         if (srv != null) {
             return callOnServerThread(srv, () -> {
@@ -752,6 +756,12 @@ public final class MineFriendRuntime {
                     JsonObject snap = dev.minefriend.world.WorldSnapshotService.buildServerCompanionSnapshot(bot, human, entityRadius, blockRadius);
                     snap.add("presence", target.getPresenceStatusJson());
                     snap.add("nearby_companions", buildNearbyCompanionsJson(target));
+                    if (includeScene) {
+                        var sc = dev.minefriend.world.SceneSensorService.buildScene(
+                                bot.serverLevel(), bot, target.getWorldMap(), target.getAgentState());
+                        snap.add("scene", sc.scene());
+                        snap.addProperty("_scene_sig", sc.signature());
+                    }
                     return snap;
                 }
                 JsonObject unspawned = new JsonObject();
@@ -788,6 +798,23 @@ public final class MineFriendRuntime {
             throw new IllegalStateException("Standalone client runtime is unavailable.");
         }
         return cb.buildStandaloneSnapshot(this, entityRadius, blockRadius);
+    }
+
+    public dev.minefriend.world.SceneSensorService.SceneResult buildSceneOnMainThread(CompanionInstance target) {
+        MinecraftServer srv = this.activeServer;
+        if (srv == null || target == null || !target.hasLivingCompanion()) {
+            return null;
+        }
+        try {
+            return callOnServerThread(srv, () -> {
+                CompanionServerPlayer bot = target.getCompanion();
+                if (bot == null || bot.isRemoved()) return null;
+                return dev.minefriend.world.SceneSensorService.buildScene(
+                        bot.serverLevel(), bot, target.getWorldMap(), target.getAgentState());
+            }, 2000L);
+        } catch (Exception ignored) {
+            return null;
+        }
     }
 
     public JsonArray buildNearbyCompanionsJson(CompanionInstance selfTarget) {

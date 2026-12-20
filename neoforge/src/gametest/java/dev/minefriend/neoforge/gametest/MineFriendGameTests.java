@@ -776,4 +776,47 @@ public final class MineFriendGameTests {
             removeTestBot(helper, tb);
         }
     }
+
+    @GameTest(template = "empty_11x11", timeoutTicks = 100)
+    public static void sceneSensorOutdoorAndEnclosed(GameTestHelper helper) {
+        fillStoneFloor(helper, 2, 8, 1, 2, 8);
+        TestBot tb = spawnTestBot(helper, 5.5, 2.0, 5.5);
+        try {
+            ServerLevel level = helper.getLevel();
+            // GameTest wraps empty_11x11 in an invisible minecraft:barrier cage; clear roof barriers above the bot for open sky!
+            for (int ry = 10; ry <= 14; ry++) {
+                BlockPos abs = helper.absolutePos(new BlockPos(5, ry, 5));
+                if (level.getBlockState(abs).is(Blocks.BARRIER)) {
+                    level.setBlockAndUpdate(abs, Blocks.AIR.defaultBlockState());
+                }
+            }
+            var outdoor = dev.minefriend.world.SceneSensorService.buildScene(level, tb.player(), null, null);
+            helper.assertTrue("outdoor".equals(outdoor.scene().get("mode").getAsString()),
+                    "Open sky must classify as outdoor, got: " + outdoor.scene());
+            helper.assertTrue(outdoor.scene().has("grid") && outdoor.scene().getAsJsonArray("grid").size() == 9,
+                    "Outdoor scene must emit 9x9 grid");
+            helper.assertTrue(outdoor.scene().has("legend") && outdoor.scene().getAsJsonObject("legend").size() > 0,
+                    "Outdoor scene must emit dynamic legend");
+            int outBytes = outdoor.scene().toString().getBytes(StandardCharsets.UTF_8).length;
+            helper.assertTrue(outBytes <= dev.minefriend.world.SceneSensorService.MAX_SCENE_BYTES,
+                    "Outdoor scene exceeds 2048B cap: " + outBytes);
+
+            // Place solid stone roof directly above bot -> switches to enclosed with 8 rays + ceil_d
+            fillStoneFloor(helper, 3, 7, 5, 3, 7);
+            var enclosed = dev.minefriend.world.SceneSensorService.buildScene(level, tb.player(), null, null);
+            helper.assertTrue("enclosed".equals(enclosed.scene().get("mode").getAsString()),
+                    "Roofed room must classify as enclosed, got: " + enclosed.scene());
+            helper.assertTrue(enclosed.scene().has("rays") && enclosed.scene().getAsJsonObject("rays").size() == 8,
+                    "Enclosed scene must emit 8 compass rays");
+            helper.assertTrue(enclosed.scene().has("ceil_d"),
+                    "Enclosed scene must report ceil_d");
+            int encBytes = enclosed.scene().toString().getBytes(StandardCharsets.UTF_8).length;
+            helper.assertTrue(encBytes <= dev.minefriend.world.SceneSensorService.MAX_SCENE_BYTES,
+                    "Enclosed scene exceeds 2048B cap: " + encBytes);
+
+            helper.succeed();
+        } finally {
+            removeTestBot(helper, tb);
+        }
+    }
 }

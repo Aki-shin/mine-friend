@@ -32,7 +32,8 @@ public final class EventBusQueue {
     private static final Set<String> CRITICAL_EVENT_TYPES = Set.of(
             "companion_died", "world_left", "chat_message", "voice_utterance", "self_goal_ready",
             "auto_respawned", "auto_respawn_halted", "queue_dropped", "task_failed", "task_stalled",
-            "action_stalled", "script_error", "brain_paused", "brain_resumed", "internal_signal", "queue_completed"
+            "action_stalled", "script_error", "brain_paused", "brain_resumed", "internal_signal",
+            "queue_completed", "core_file_diverged"
     );
 
     public record PendingEventSpec(String type, String summary, JsonObject data) {}

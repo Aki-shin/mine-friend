@@ -389,6 +389,11 @@ public final class SkillStatsService {
         this.cachedSummaryJson = COMPACT_GSON.toJson(out);
     }
 
+    public synchronized boolean isModuleUnhealthy(String moduleId) {
+        Entry e = entries.get(normalizeModuleKey(moduleId));
+        return e != null && (e.codeErrorCount >= 2 || e.stallCount >= 2);
+    }
+
     public synchronized void overlayStatsOntoCatalog(JsonArray catalog) {
         if (catalog == null || catalog.isEmpty() || entries.isEmpty()) return;
         for (JsonElement el : catalog) {

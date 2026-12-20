@@ -44,9 +44,16 @@ public final class AgentStateService {
     private static final DateTimeFormatter TIME_SEC_FMT = DateTimeFormatter.ofPattern("HH:mm:ss");
     private static final int MAX_STM_EPISODES = 30;
     private static final int MAX_LTM_ENTRIES = 300;
-    private static final int MAX_SCRATCHPAD_KEYS = 64;
+    private static final int MAX_PROTECTED_SCRATCH_KEYS = 32;
+    private static final int MAX_REGULAR_SCRATCH_KEYS = 48;
+    private static final int MAX_PROTECTED_SCRATCH_VALUE_CHARS = 8_192;
+    private static final int MAX_REGULAR_SCRATCH_VALUE_CHARS = 4_096;
+    private static final int MAX_TOTAL_SCRATCH_BYTES = 65_536;
+    private static final int MAX_DEBUG_KEYS = 32;
+    private static final int MAX_DEBUG_VALUE_CHARS = 1_024;
+    private static final int MAX_DIARY_TAIL_LINES = 128;
+    private static final int MAX_DIARY_TAIL_BYTES = 32_768;
     private final java.util.concurrent.atomic.AtomicLong wmVersion = new java.util.concurrent.atomic.AtomicLong(1L);
-    private static final int MAX_SCRATCHPAD_VALUE_CHARS = 8_192;
     private static final int MAX_DIARY_BYTES = 262_144;
     private static final int DIARY_KEEP_TAIL_CHARS = 32_768;
     private static final long PLACE_TRIGGER_COOLDOWN_MS = 300_000L;
@@ -57,6 +64,10 @@ public final class AgentStateService {
     private static final int MAX_BOTTLENECK_RELATIONSHIPS = 4;
     private static final int MAX_BOTTLENECK_RELATIONSHIPS_BYTES = 1_536;
     private static final int MAX_PLAYER_KEY_LEN = 32;
+
+    public record StmConsolidationMetrics(int episodesCount, int unconsolidatedCount, int newSinceLastSuggest, boolean diaryEmpty) {}
+    public record LtmPlaceHit(String id, String name, String dimension, double x, double y, double z, String note) {}
+    public record RecallDataSnapshot(JsonObject wmFiltered, JsonObject stm, JsonArray ltm, List<String> diaryLines) {}
 
     private volatile String primaryFriendName = "";
 
@@ -70,6 +81,12 @@ public final class AgentStateService {
     private JsonObject wm;
     private JsonObject stm;
     private JsonArray ltm;
+
+    private final Map<String, String> debugScratch = new java.util.LinkedHashMap<>(MAX_DEBUG_KEYS, 0.75f, true);
+    private final java.util.ArrayDeque<String> diaryTailLines = new java.util.ArrayDeque<>(MAX_DIARY_TAIL_LINES);
+    private int diaryTailBytes = 0;
+    private volatile long diaryBytesApprox = 0L;
+    private int newStmPushesSinceLastSuggest = 0;
 
     private final Map<String, Long> placeTriggerCooldowns = new HashMap<>();
     private final Set<String> currentlyInsidePlaceIds = new LinkedHashSet<>();
@@ -118,6 +135,7 @@ public final class AgentStateService {
             } catch (IOException ignored) {
             }
         }
+        reloadDiaryTailLocked();
 
         saveWmImmediate();
         saveStm();
@@ -203,6 +221,10 @@ public final class AgentStateService {
         if (!wm.has("scratchpad") || !wm.get("scratchpad").isJsonObject()) {
             wm.add("scratchpad", new JsonObject());
         }
+        if (!wm.has("scratchpadExpiry") || !wm.get("scratchpadExpiry").isJsonObject()) {
+            wm.add("scratchpadExpiry", new JsonObject());
+        }
+        migrateAndPruneScratchpadLocked();
         if (!wm.has("recalledLtm") || !wm.get("recalledLtm").isJsonArray()) {
             wm.add("recalledLtm", new JsonArray());
         }
@@ -226,6 +248,7 @@ public final class AgentStateService {
     private static JsonObject createDefaultStm() {
         JsonObject o = new JsonObject();
         o.addProperty("sessionSummary", "");
+        o.addProperty("unconsolidatedCount", 0);
         o.add("episodes", new JsonArray());
         return o;
     }
@@ -233,6 +256,9 @@ public final class AgentStateService {
     private void ensureStmStructure() {
         if (!stm.has("sessionSummary") || !stm.get("sessionSummary").isJsonPrimitive()) {
             stm.addProperty("sessionSummary", "");
+        }
+        if (!stm.has("unconsolidatedCount") || !stm.get("unconsolidatedCount").isJsonPrimitive()) {
+            stm.addProperty("unconsolidatedCount", 0);
         }
         if (!stm.has("episodes") || !stm.get("episodes").isJsonArray()) {
             stm.add("episodes", new JsonArray());
@@ -882,39 +908,234 @@ public final class AgentStateService {
         return out;
     }
 
+    public static boolean isDebugScratchKey(String key) {
+        if (key == null || key.isEmpty()) return false;
+        return key.endsWith("_dbg") || key.startsWith("dbg_");
+    }
+
+    public static boolean isProtectedScratchKey(String key) {
+        if (key == null || key.isEmpty()) return false;
+        return key.startsWith("sys:")
+                || key.startsWith("pack:")
+                || "cognition_hooks".equals(key)
+                || key.startsWith("lm_");
+    }
+
+    private void migrateAndPruneScratchpadLocked() {
+        JsonObject sp = wm.getAsJsonObject("scratchpad");
+        JsonObject exp = wm.getAsJsonObject("scratchpadExpiry");
+        long now = System.currentTimeMillis();
+        List<String> toMigrate = new ArrayList<>();
+        List<String> toExpire = new ArrayList<>();
+        for (String k : sp.keySet()) {
+            if (isDebugScratchKey(k)) {
+                toMigrate.add(k);
+            } else if (exp.has(k) && exp.get(k).isJsonPrimitive() && exp.get(k).getAsLong() <= now) {
+                toExpire.add(k);
+            }
+        }
+        for (String k : toMigrate) {
+            JsonElement v = sp.remove(k);
+            exp.remove(k);
+            if (v != null && !v.isJsonNull()) {
+                setDebugValueLocked(k, COMPACT_GSON.toJson(v));
+            }
+        }
+        for (String k : toExpire) {
+            sp.remove(k);
+            exp.remove(k);
+        }
+        List<String> orphanExp = new ArrayList<>();
+        for (String k : exp.keySet()) {
+            if (!sp.has(k)) orphanExp.add(k);
+        }
+        for (String k : orphanExp) exp.remove(k);
+    }
+
+    private int purgeExpiredScratchLocked(long now) {
+        JsonObject sp = wm.getAsJsonObject("scratchpad");
+        JsonObject exp = wm.getAsJsonObject("scratchpadExpiry");
+        if (exp == null || exp.size() == 0) return 0;
+        List<String> expired = new ArrayList<>();
+        for (Map.Entry<String, JsonElement> e : exp.entrySet()) {
+            if (e.getValue() == null || !e.getValue().isJsonPrimitive() || e.getValue().getAsLong() <= now) {
+                expired.add(e.getKey());
+            }
+        }
+        for (String k : expired) {
+            exp.remove(k);
+            sp.remove(k);
+        }
+        return expired.size();
+    }
+
+    private void setDebugValueLocked(String key, String jsonVal) {
+        if (key == null || key.isBlank()) return;
+        if (jsonVal == null || jsonVal.isBlank() || "undefined".equals(jsonVal) || "null".equals(jsonVal)) {
+            debugScratch.remove(key);
+            return;
+        }
+        String bounded = jsonVal.length() > MAX_DEBUG_VALUE_CHARS
+                ? jsonVal.substring(0, MAX_DEBUG_VALUE_CHARS)
+                : jsonVal;
+        debugScratch.put(key, bounded);
+        while (debugScratch.size() > MAX_DEBUG_KEYS) {
+            String eldest = debugScratch.keySet().iterator().next();
+            debugScratch.remove(eldest);
+        }
+    }
+
+    public synchronized void setDebugValue(String key, String jsonVal) {
+        setDebugValueLocked(key, jsonVal);
+    }
+
+    public synchronized String getDebugValue(String key) {
+        if (key == null || key.isBlank()) return "null";
+        String val = debugScratch.get(key);
+        return val != null ? val : "null";
+    }
+
+    public synchronized void clearDebug() {
+        debugScratch.clear();
+    }
+
+    public synchronized String dumpDebugJson() {
+        JsonObject out = new JsonObject();
+        for (Map.Entry<String, String> e : debugScratch.entrySet()) {
+            try {
+                out.add(e.getKey(), JsonParser.parseString(e.getValue()));
+            } catch (Exception ignored) {
+                out.addProperty(e.getKey(), e.getValue());
+            }
+        }
+        return COMPACT_GSON.toJson(out);
+    }
+
     public synchronized String getScratchValue(String key) {
         if (key == null || key.isBlank()) return "null";
+        if (isDebugScratchKey(key)) {
+            return getDebugValue(key);
+        }
         JsonObject sp = wm.getAsJsonObject("scratchpad");
+        JsonObject exp = wm.getAsJsonObject("scratchpadExpiry");
+        if (exp != null && exp.has(key) && exp.get(key).isJsonPrimitive()) {
+            if (exp.get(key).getAsLong() <= System.currentTimeMillis()) {
+                exp.remove(key);
+                sp.remove(key);
+                saveWmThrottled();
+                return "null";
+            }
+        }
         if (!sp.has(key)) return "null";
         return COMPACT_GSON.toJson(sp.get(key));
     }
 
     public synchronized void setScratchValue(String key, String jsonVal) {
+        setScratchValue(key, jsonVal, 0);
+    }
+
+    public synchronized void setScratchValue(String key, String jsonVal, int ttlSec) {
         if (key == null || key.isBlank()) return;
+        if (isDebugScratchKey(key)) {
+            setDebugValueLocked(key, jsonVal);
+            return;
+        }
+        long now = System.currentTimeMillis();
         JsonObject sp = wm.getAsJsonObject("scratchpad");
+        JsonObject exp = wm.getAsJsonObject("scratchpadExpiry");
+        purgeExpiredScratchLocked(now);
         if (jsonVal == null || jsonVal.isBlank() || "undefined".equals(jsonVal) || "null".equals(jsonVal)) {
             sp.remove(key);
+            if (exp != null) exp.remove(key);
         } else {
-            if (!sp.has(key) && sp.size() >= MAX_SCRATCHPAD_KEYS) {
-                String oldestKey = sp.keySet().iterator().next();
-                sp.remove(oldestKey);
+            boolean isProt = isProtectedScratchKey(key);
+            int maxChars = isProt ? MAX_PROTECTED_SCRATCH_VALUE_CHARS : MAX_REGULAR_SCRATCH_VALUE_CHARS;
+            if (!sp.has(key)) {
+                evictScratchIfNeededLocked(sp, exp, isProt);
             }
-            String bounded = jsonVal.length() > MAX_SCRATCHPAD_VALUE_CHARS
-                    ? jsonVal.substring(0, MAX_SCRATCHPAD_VALUE_CHARS)
-                    : jsonVal;
+            String bounded = jsonVal.length() > maxChars ? jsonVal.substring(0, maxChars) : jsonVal;
             try {
                 JsonElement parsed = JsonParser.parseString(bounded);
                 String encoded = COMPACT_GSON.toJson(parsed);
-                if (encoded.length() > MAX_SCRATCHPAD_VALUE_CHARS) {
-                    sp.addProperty(key, encoded.substring(0, MAX_SCRATCHPAD_VALUE_CHARS));
+                if (encoded.length() > maxChars) {
+                    sp.addProperty(key, encoded.substring(0, maxChars));
                 } else {
                     sp.add(key, parsed);
                 }
             } catch (Exception e) {
                 sp.addProperty(key, bounded);
             }
+            if (!isProt) {
+                enforceRegularScratchByteBudgetLocked(sp, exp, key);
+            }
+            if (exp != null) {
+                if (ttlSec > 0) {
+                    long clampedSec = Math.min(86_400L, ttlSec);
+                    exp.addProperty(key, now + clampedSec * 1000L);
+                } else {
+                    exp.remove(key);
+                }
+            }
         }
         saveWmThrottled();
+    }
+
+    private void evictScratchIfNeededLocked(JsonObject sp, JsonObject exp, boolean incomingProtected) {
+        int protCount = 0;
+        int regCount = 0;
+        String oldestProt = null;
+        String oldestReg = null;
+        for (String k : sp.keySet()) {
+            if (isProtectedScratchKey(k)) {
+                protCount++;
+                if (oldestProt == null) oldestProt = k;
+            } else {
+                regCount++;
+                if (oldestReg == null) oldestReg = k;
+            }
+        }
+        if (incomingProtected) {
+            if (protCount >= MAX_PROTECTED_SCRATCH_KEYS && oldestProt != null) {
+                // Never evict core pinned keys (cognition_hooks, sys:*).
+                String evictProt = null;
+                for (String k : sp.keySet()) {
+                    if (isProtectedScratchKey(k) && !"cognition_hooks".equals(k) && !k.startsWith("sys:")) {
+                        evictProt = k;
+                        break;
+                    }
+                }
+                if (evictProt != null) {
+                    sp.remove(evictProt);
+                    if (exp != null) exp.remove(evictProt);
+                }
+            }
+        } else {
+            if (regCount >= MAX_REGULAR_SCRATCH_KEYS && oldestReg != null) {
+                sp.remove(oldestReg);
+                if (exp != null) exp.remove(oldestReg);
+            }
+        }
+    }
+
+    private void enforceRegularScratchByteBudgetLocked(JsonObject sp, JsonObject exp, String keepKey) {
+        // Measure regular keys ONLY (once per key, O(N)) so protected pack keys cannot starve regular keys.
+        int totalRegularBytes = 0;
+        List<String> regKeys = new ArrayList<>();
+        List<Integer> regSizes = new ArrayList<>();
+        for (String k : sp.keySet()) {
+            if (isProtectedScratchKey(k)) continue;
+            int sz = k.length() + 4 + COMPACT_GSON.toJson(sp.get(k)).getBytes(StandardCharsets.UTF_8).length;
+            regKeys.add(k);
+            regSizes.add(sz);
+            totalRegularBytes += sz;
+        }
+        for (int i = 0; i < regKeys.size() && totalRegularBytes > MAX_TOTAL_SCRATCH_BYTES; i++) {
+            String k = regKeys.get(i);
+            if (k.equals(keepKey)) continue;
+            sp.remove(k);
+            if (exp != null) exp.remove(k);
+            totalRegularBytes -= regSizes.get(i);
+        }
     }
 
     // ==================== SHORT-TERM MEMORY (STM) ====================
@@ -949,6 +1170,9 @@ public final class AgentStateService {
         while (eps.size() > MAX_STM_EPISODES) {
             eps.remove(0);
         }
+        int uncon = intOr(stm, "unconsolidatedCount", 0) + 1;
+        stm.addProperty("unconsolidatedCount", uncon);
+        newStmPushesSinceLastSuggest++;
         saveStm();
     }
 
@@ -961,10 +1185,23 @@ public final class AgentStateService {
         while (eps.size() > keep) {
             eps.remove(0);
         }
+        stm.addProperty("unconsolidatedCount", 0);
+        newStmPushesSinceLastSuggest = 0;
         saveStm();
         JsonObject res = compactMutationResponse("summarize_stm");
         res.addProperty("episodes_remaining", eps.size());
         return res;
+    }
+
+    public synchronized StmConsolidationMetrics getStmConsolidationMetrics() {
+        JsonArray eps = stm.getAsJsonArray("episodes");
+        int uncon = intOr(stm, "unconsolidatedCount", 0);
+        boolean diaryEmpty = diaryTailLines.isEmpty();
+        return new StmConsolidationMetrics(eps != null ? eps.size() : 0, uncon, newStmPushesSinceLastSuggest, diaryEmpty);
+    }
+
+    public synchronized void markConsolidationSuggested() {
+        newStmPushesSinceLastSuggest = 0;
     }
 
     // ==================== LONG-TERM MEMORY (LTM) & AUTO-RECALL ====================
@@ -1849,6 +2086,8 @@ public final class AgentStateService {
                     rotateDiaryLocked();
                 }
                 Files.writeString(diaryMdFile, line, StandardCharsets.UTF_8, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+                pushDiaryTailLineLocked(line.trim());
+                diaryBytesApprox += line.getBytes(StandardCharsets.UTF_8).length;
                 appended = true;
             } catch (IOException e) {
                 Constants.LOG.warn("Failed appending diary.md", e);
@@ -1858,6 +2097,38 @@ public final class AgentStateService {
         JsonObject out = compactMutationResponse("append_diary");
         out.addProperty("appended", appended);
         return out;
+    }
+
+    private void reloadDiaryTailLocked() {
+        diaryTailLines.clear();
+        diaryTailBytes = 0;
+        diaryBytesApprox = 0L;
+        if (!Files.isRegularFile(diaryMdFile)) return;
+        try {
+            diaryBytesApprox = Files.size(diaryMdFile);
+            String content = Files.readString(diaryMdFile, StandardCharsets.UTF_8);
+            String[] lines = content.split("\\r?\\n");
+            int start = Math.max(0, lines.length - MAX_DIARY_TAIL_LINES);
+            for (int i = start; i < lines.length; i++) {
+                String trimmed = lines[i].trim();
+                if (!trimmed.isEmpty() && !trimmed.startsWith("#")) {
+                    pushDiaryTailLineLocked(trimmed);
+                }
+            }
+        } catch (IOException ignored) {
+        }
+    }
+
+    private void pushDiaryTailLineLocked(String trimmedLine) {
+        if (trimmedLine == null || trimmedLine.isEmpty()) return;
+        int len = trimmedLine.getBytes(StandardCharsets.UTF_8).length;
+        diaryTailLines.addLast(trimmedLine);
+        diaryTailBytes += len;
+        while (diaryTailLines.size() > MAX_DIARY_TAIL_LINES || diaryTailBytes > MAX_DIARY_TAIL_BYTES) {
+            String dropped = diaryTailLines.pollFirst();
+            if (dropped == null) break;
+            diaryTailBytes -= dropped.getBytes(StandardCharsets.UTF_8).length;
+        }
     }
 
     private void rotateDiaryLocked() throws IOException {
@@ -1870,7 +2141,74 @@ public final class AgentStateService {
             int nl = full.indexOf('\n', cut);
             tail = (nl >= 0 && nl + 1 < full.length()) ? full.substring(nl + 1) : full.substring(cut);
         }
-        AtomicFileStore.writeUtf8Atomic(diaryMdFile, "# MineFriend Adventure Diary (rotated)\n\n" + tail);
+        String rotated = "# MineFriend Adventure Diary (rotated)\n\n" + tail;
+        AtomicFileStore.writeUtf8Atomic(diaryMdFile, rotated);
+        diaryBytesApprox = rotated.getBytes(StandardCharsets.UTF_8).length;
+        diaryTailLines.clear();
+        diaryTailBytes = 0;
+        for (String ln : tail.split("\\r?\\n")) {
+            String trimmed = ln.trim();
+            if (!trimmed.isEmpty() && !trimmed.startsWith("#")) {
+                pushDiaryTailLineLocked(trimmed);
+            }
+        }
+    }
+
+    private static String normalizeDimKey(String dim) {
+        if (dim == null || dim.isBlank()) return "";
+        String d = dim.trim().toLowerCase(Locale.ROOT);
+        return d.contains(":") ? d : ("minecraft:" + d);
+    }
+
+    public synchronized List<LtmPlaceHit> findNearestLtmPlaces(String dimension, double x, double y, double z, int maxCount) {
+        if (maxCount <= 0 || ltm == null || ltm.isEmpty()) return List.of();
+        String normDim = normalizeDimKey(dimension);
+        List<LtmPlaceHit> candidates = new ArrayList<>();
+        for (JsonElement el : ltm) {
+            if (el == null || !el.isJsonObject()) continue;
+            JsonObject obj = el.getAsJsonObject();
+            if (!"place".equals(strOr(obj, "type", ""))) continue;
+            if (!obj.has("hasPos") || !obj.get("hasPos").getAsBoolean()) continue;
+            String pDim = normalizeDimKey(strOr(obj, "dimension", "minecraft:overworld"));
+            if (!normDim.isEmpty() && !pDim.isEmpty() && !pDim.equals(normDim)) continue;
+            candidates.add(new LtmPlaceHit(
+                    strOr(obj, "id", ""),
+                    strOr(obj, "name", strOr(obj, "id", "place")),
+                    pDim,
+                    dblOr(obj, "x", 0.0),
+                    dblOr(obj, "y", 64.0),
+                    dblOr(obj, "z", 0.0),
+                    strOr(obj, "text", "")
+            ));
+        }
+        candidates.sort(Comparator.comparingDouble(p -> {
+            double dx = p.x() - x;
+            double dy = p.y() - y;
+            double dz = p.z() - z;
+            return dx * dx + dy * dy + dz * dz;
+        }));
+        if (candidates.size() > maxCount) {
+            return List.copyOf(candidates.subList(0, maxCount));
+        }
+        return List.copyOf(candidates);
+    }
+
+    public synchronized RecallDataSnapshot snapshotRecallData() {
+        JsonObject wmFiltered = new JsonObject();
+        for (String key : new String[]{
+                "persona", "intention", "promises", "selfGoals", "drives",
+                "temperament", "friendState", "mood", "relationship", "relationships"
+        }) {
+            if (wm.has(key) && !wm.get(key).isJsonNull()) {
+                wmFiltered.add(key, wm.get(key).deepCopy());
+            }
+        }
+        return new RecallDataSnapshot(
+                wmFiltered,
+                stm.deepCopy(),
+                ltm.deepCopy(),
+                List.copyOf(diaryTailLines)
+        );
     }
 
     public synchronized JsonElement getWaypointsJson() {

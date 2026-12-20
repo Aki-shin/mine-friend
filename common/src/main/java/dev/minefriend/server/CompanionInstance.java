@@ -450,6 +450,7 @@ public final class CompanionInstance {
         }
         SkinWorkshopService.registerModelPreference(name, slimArms);
         config.setLastIdentity(name, slimArms);
+        this.jsBrain.hardResetCoroutines();
 
         return spawnEntityInstance(server, false);
     }
@@ -1256,6 +1257,7 @@ public final class CompanionInstance {
             perceptionMonitor.tickPlayerActionFeed(companion, runtime, nowMs, config.isBrainEnabled(),
                     jsBrain != null && jsBrain.isPassiveBranchActive(), eventBus);
             perceptionMonitor.tickActionStallWatchdog(companion, nowMs, config.isBrainEnabled(), jsBrain, hardwareBridge, eventBus);
+            perceptionMonitor.tickMemoryConsolidationCheck(companion, agentState, jsBrain, eventBus, isAgentThinkingNow(nowMs), nowMs);
         }
 
         // 20Hz motion ring + canonical fluid-contact detection (outside 1s goal eval!)
@@ -1335,6 +1337,17 @@ public final class CompanionInstance {
                 st.lastExitMs = System.currentTimeMillis();
             }
         }
+    }
+
+    private boolean isAgentThinkingNow(long now) {
+        synchronized (cursorWaits) {
+            for (CursorWaitState st : cursorWaits.values()) {
+                if (st.thinkingActive && st.active.get() == 0 && (now - st.lastExitMs) < THINKING_TIMEOUT_MS) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     public OverheadStatus resolveOverheadStatus(boolean isSpeakingNow) {
