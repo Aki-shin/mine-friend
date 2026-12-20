@@ -523,10 +523,17 @@ final class JsCoreShims {
                         return (arr && arr.length > 0) ? arr[0] : null;
                     },
                     findDroppedItem: function(maxDist) {
-                        var arr = bridge.sensors.scanEntities("item", maxDist || 6.0, false, 6);
-                        if (!arr || arr.length === 0) return null;
-                        for (var i = 0; i < arr.length; i++) {
-                            if (Math.abs(arr[i].y - bridge.self.y) <= 2.0) return arr[i];
+                        var rad = maxDist || 6.0;
+                        var arr = bridge.sensors.scanEntities("item", rad, true, 6);
+                        if (arr && arr.length > 0) {
+                            for (var i = 0; i < arr.length; i++) {
+                                if (Math.abs(arr[i].y - bridge.self.y) <= 2.0) return arr[i];
+                            }
+                        }
+                        var nearArr = bridge.sensors.scanEntities("item", Math.min(rad, 4.0), false, 6);
+                        if (!nearArr || nearArr.length === 0) return null;
+                        for (var j = 0; j < nearArr.length; j++) {
+                            if (Math.abs(nearArr[j].y - bridge.self.y) <= 2.0) return nearArr[j];
                         }
                         return null;
                     }

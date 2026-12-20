@@ -68,6 +68,15 @@ public final class StateDiffTracker {
         final boolean friendSleeping;
         final String friendVehicle;
         final boolean friendAlive;
+        final boolean isRaining;
+        final boolean isThundering;
+        final boolean onFire;
+        final boolean inLava;
+        final boolean sleeping;
+        final boolean externalContainerOpen;
+        final String activeEffectsSig;
+        final boolean friendPresent;
+        final int nearbyPlayersCount;
 
         Baseline(
                 long timestampMs,
@@ -113,7 +122,16 @@ public final class StateDiffTracker {
                 boolean friendFallFlying,
                 boolean friendSleeping,
                 String friendVehicle,
-                boolean friendAlive
+                boolean friendAlive,
+                boolean isRaining,
+                boolean isThundering,
+                boolean onFire,
+                boolean inLava,
+                boolean sleeping,
+                boolean externalContainerOpen,
+                String activeEffectsSig,
+                boolean friendPresent,
+                int nearbyPlayersCount
         ) {
             this.timestampMs = timestampMs;
             this.joined = joined;
@@ -159,6 +177,15 @@ public final class StateDiffTracker {
             this.friendSleeping = friendSleeping;
             this.friendVehicle = friendVehicle;
             this.friendAlive = friendAlive;
+            this.isRaining = isRaining;
+            this.isThundering = isThundering;
+            this.onFire = onFire;
+            this.inLava = inLava;
+            this.sleeping = sleeping;
+            this.externalContainerOpen = externalContainerOpen;
+            this.activeEffectsSig = activeEffectsSig;
+            this.friendPresent = friendPresent;
+            this.nearbyPlayersCount = nearbyPlayersCount;
         }
         Baseline withMaxNotablePlacementSeq(long newMaxSeq) {
             return new Baseline(
@@ -168,7 +195,8 @@ public final class StateDiffTracker {
                     newMaxSeq, nearbyDropStacks, nearbyDropItems,
                     totalPathDistance, jumpEvents, waterTicks, airTicks,
                     hasIsNight, isNight, mainHand, mainHandDurability, underWater, airSupply, blockLight, skyLight, hostilesCount, brainEnabled,
-                    hasVisibleFriend, friendName, friendFlying, friendFallFlying, friendSleeping, friendVehicle, friendAlive
+                    hasVisibleFriend, friendName, friendFlying, friendFallFlying, friendSleeping, friendVehicle, friendAlive,
+                    isRaining, isThundering, onFire, inLava, sleeping, externalContainerOpen, activeEffectsSig, friendPresent, nearbyPlayersCount
             );
         }
     }
@@ -388,6 +416,43 @@ public final class StateDiffTracker {
             out.add("hostiles_count", hc);
             hasChanges = true;
         }
+        if (prev.isRaining != cur.isRaining) {
+            out.addProperty("is_raining_changed", cur.isRaining);
+            hasChanges = true;
+        }
+        if (prev.isThundering != cur.isThundering) {
+            out.addProperty("is_thundering_changed", cur.isThundering);
+            hasChanges = true;
+        }
+        if (prev.hasSelf && cur.hasSelf) {
+            if (prev.onFire != cur.onFire) {
+                out.addProperty("on_fire_changed", cur.onFire);
+                hasChanges = true;
+            }
+            if (prev.inLava != cur.inLava) {
+                out.addProperty("in_lava_changed", cur.inLava);
+                hasChanges = true;
+            }
+            if (prev.sleeping != cur.sleeping) {
+                out.addProperty("sleeping_changed", cur.sleeping);
+                hasChanges = true;
+            }
+            if (prev.externalContainerOpen != cur.externalContainerOpen) {
+                out.addProperty("external_container_open_changed", cur.externalContainerOpen);
+                hasChanges = true;
+            }
+            if (!Objects.equals(prev.activeEffectsSig, cur.activeEffectsSig)) {
+                out.addProperty("active_effects_changed", cur.activeEffectsSig);
+                hasChanges = true;
+            }
+        }
+        if (cur.nearbyPlayersCount != prev.nearbyPlayersCount) {
+            JsonObject np = new JsonObject();
+            np.addProperty("from", prev.nearbyPlayersCount);
+            np.addProperty("to", cur.nearbyPlayersCount);
+            out.add("nearby_players_count", np);
+            hasChanges = true;
+        }
 
         if (!Objects.equals(prev.activeBehavior, cur.activeBehavior)) {
             JsonObject behC = new JsonObject();
@@ -463,6 +528,19 @@ public final class StateDiffTracker {
                 hasChanges = true;
             }
         }
+        if (prev.friendPresent != cur.friendPresent) {
+            out.addProperty("friend_present_changed", cur.friendPresent);
+            hasChanges = true;
+        }
+        if (prev.hasVisibleFriend != cur.hasVisibleFriend) {
+            out.addProperty("friend_visible_changed", cur.hasVisibleFriend);
+            hasChanges = true;
+        }
+        if (prev.friendPresent && cur.friendPresent && Objects.equals(prev.friendName, cur.friendName)
+                && prev.friendAlive != cur.friendAlive) {
+            out.addProperty("friend_alive_changed", cur.friendAlive);
+            hasChanges = true;
+        }
         if (prev.hasVisibleFriend && cur.hasVisibleFriend && Objects.equals(prev.friendName, cur.friendName)) {
             if (prev.friendFlying != cur.friendFlying) {
                 out.addProperty("friend_flying_changed", cur.friendFlying);
@@ -478,10 +556,6 @@ public final class StateDiffTracker {
             }
             if (!Objects.equals(prev.friendVehicle, cur.friendVehicle)) {
                 out.addProperty("friend_vehicle_changed", cur.friendVehicle);
-                hasChanges = true;
-            }
-            if (prev.friendAlive != cur.friendAlive) {
-                out.addProperty("friend_alive_changed", cur.friendAlive);
                 hasChanges = true;
             }
         }
@@ -565,8 +639,10 @@ public final class StateDiffTracker {
             hasChanges = true;
         }
 
-        synchronized (baselines) {
-            baselines.put(cursor, nextBaseline);
+        if (hasChanges) {
+            synchronized (baselines) {
+                baselines.put(cursor, nextBaseline);
+            }
         }
         out.addProperty("has_changes", hasChanges);
         return out;
@@ -661,7 +737,16 @@ public final class StateDiffTracker {
                     prevFallback.friendFallFlying,
                     prevFallback.friendSleeping,
                     prevFallback.friendVehicle,
-                    prevFallback.friendAlive
+                    prevFallback.friendAlive,
+                    prevFallback.isRaining,
+                    prevFallback.isThundering,
+                    prevFallback.onFire,
+                    prevFallback.inLava,
+                    prevFallback.sleeping,
+                    prevFallback.externalContainerOpen,
+                    prevFallback.activeEffectsSig,
+                    prevFallback.friendPresent,
+                    prevFallback.nearbyPlayersCount
             );
         }
 
@@ -687,6 +772,13 @@ public final class StateDiffTracker {
         int airSupply = 300;
         int blockLight = -1;
         int skyLight = 15;
+        boolean isRaining = snap != null && boolOr(snap, "is_raining", false);
+        boolean isThundering = snap != null && boolOr(snap, "is_thundering", false);
+        boolean onFire = false;
+        boolean inLava = false;
+        boolean sleeping = false;
+        boolean externalContainerOpen = false;
+        String activeEffectsSig = "";
         Map<String, Integer> inv = new LinkedHashMap<>();
 
         if (hasSelf) {
@@ -705,6 +797,17 @@ public final class StateDiffTracker {
             airSupply = intOr(self, "air_supply", 300);
             blockLight = intOr(self, "block_light", -1);
             skyLight = intOr(self, "sky_light", 15);
+            onFire = boolOr(self, "on_fire", false);
+            inLava = boolOr(self, "in_lava", false);
+            sleeping = boolOr(self, "sleeping", false);
+            externalContainerOpen = boolOr(self, "external_container_open", false);
+            if (self.has("active_effects") && self.get("active_effects").isJsonArray()) {
+                Set<String> sortedEff = new TreeSet<>();
+                for (JsonElement el : self.getAsJsonArray("active_effects")) {
+                    if (el.isJsonPrimitive()) sortedEff.add(el.getAsString());
+                }
+                activeEffectsSig = String.join(",", sortedEff);
+            }
             if (self.has("inventory_totals") && self.get("inventory_totals").isJsonObject()) {
                 for (Map.Entry<String, JsonElement> e : self.getAsJsonObject("inventory_totals").entrySet()) {
                     if (e.getValue().isJsonPrimitive() && e.getValue().getAsJsonPrimitive().isNumber()) {
@@ -715,6 +818,7 @@ public final class StateDiffTracker {
         }
 
         double friendDist = Double.NaN;
+        boolean friendPresent = false;
         boolean hasVisFriend = false;
         String friendName = "";
         boolean friendFlying = false;
@@ -724,19 +828,23 @@ public final class StateDiffTracker {
         boolean friendAlive = true;
         if (snap != null && snap.has("friend") && snap.get("friend").isJsonObject()) {
             JsonObject fObj = snap.getAsJsonObject("friend");
+            friendPresent = true;
             friendDist = dblOr(fObj, "distance", Double.NaN);
             boolean sameDim = boolOr(fObj, "same_dimension", true);
             boolean vis = boolOr(fObj, "visible", true);
             hasVisFriend = sameDim && vis;
             friendName = strOr(fObj, "name", "");
+            friendAlive = boolOr(fObj, "is_alive", true);
             if (hasVisFriend) {
                 friendFlying = boolOr(fObj, "flying", false);
                 friendFallFlying = boolOr(fObj, "fall_flying", false);
                 friendSleeping = boolOr(fObj, "sleeping", false);
                 friendVehicle = strOr(fObj, "vehicle_type", "");
-                friendAlive = boolOr(fObj, "is_alive", true);
             }
         }
+        int nearbyPlayersCount = (snap != null && snap.has("nearby_players") && snap.get("nearby_players").isJsonArray())
+                ? snap.getAsJsonArray("nearby_players").size()
+                : 0;
 
         int dropStacks = 0;
         int dropItems = 0;
@@ -811,7 +919,16 @@ public final class StateDiffTracker {
                 friendFallFlying,
                 friendSleeping,
                 friendVehicle,
-                friendAlive
+                friendAlive,
+                isRaining,
+                isThundering,
+                onFire,
+                inLava,
+                sleeping,
+                externalContainerOpen,
+                activeEffectsSig,
+                friendPresent,
+                nearbyPlayersCount
         );
     }
 

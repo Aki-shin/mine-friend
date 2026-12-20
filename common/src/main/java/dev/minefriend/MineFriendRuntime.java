@@ -408,22 +408,10 @@ public final class MineFriendRuntime {
                         inst.leaveWorld(srv, "player_command");
                         handledControl = true;
                     } else if (isPause) {
-                        inst.getJsBrain().setPaused(true);
-                        JsonObject pauseData = new JsonObject();
-                        pauseData.addProperty("source", "player_command");
-                        pauseData.addProperty("sender", sender.getGameProfile().getName());
-                        inst.getEventBus().publish("brain_paused",
-                                sender.getGameProfile().getName() + " paused " + inst.getDisplayName() + " via !mf pause",
-                                pauseData);
+                        inst.setBrainPaused(true, "player_command", sender.getGameProfile().getName());
                         handledControl = true;
                     } else if (isResume) {
-                        inst.getJsBrain().setPaused(false);
-                        JsonObject resumeData = new JsonObject();
-                        resumeData.addProperty("source", "player_command");
-                        resumeData.addProperty("sender", sender.getGameProfile().getName());
-                        inst.getEventBus().publish("brain_resumed",
-                                sender.getGameProfile().getName() + " resumed " + inst.getDisplayName() + " via !mf resume",
-                                resumeData);
+                        inst.setBrainPaused(false, "player_command", sender.getGameProfile().getName());
                         handledControl = true;
                     }
                 }
@@ -442,9 +430,15 @@ public final class MineFriendRuntime {
                 data.addProperty("sender_type", "human");
                 data.addProperty("text", text);
                 data.addProperty("dimension", senderDim);
-                if (bot != null && !bot.isRemoved() && bot.serverLevel() == sender.serverLevel()) {
-                    data.addProperty("distance", Math.round(bot.distanceTo(sender) * 10.0) / 10.0);
-                    inst.requestAttentionLook(sender.getUUID(), 3500L);
+                if (bot != null && !bot.isRemoved()
+                        && !sender.isSpectator()
+                        && !sender.isInvisibleTo(bot)
+                        && bot.serverLevel() == sender.serverLevel()) {
+                    double distSq = bot.distanceToSqr(sender);
+                    if (distSq <= dev.minefriend.world.PerceptionPolicy.CHAT_ATTENTION_DIST_SQ) {
+                        data.addProperty("distance", Math.round(Math.sqrt(distSq) * 10.0) / 10.0);
+                        inst.requestAttentionLook(sender.getUUID(), 3500L);
+                    }
                 }
                 inst.getEventBus().publish("chat_message", senderName + ": " + text, data);
                 inst.getAgentState().pushStm("chat_in", senderName + ": " + text,

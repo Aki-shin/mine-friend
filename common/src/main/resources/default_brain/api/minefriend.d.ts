@@ -10,13 +10,16 @@
 //
 // IMPORTANT RHINO 1.7.15 ES6 SYNTAX CONSTRAINTS:
 //   SUPPORTED: var/let/const, arrow functions, template strings (`...`), destructuring (`const { Status } = require(...)`).
+//   CAVEAT: `let` and `const` are transpiled to function-scoped `var` outside strings (`normalizeConstLetOutsideStrings`), so
+//     (a) block shadowing (`if { const x = 2 }`) overwrites outer `x`, (b) `for (let i = 0; ...)` closures capture the shared `var i`,
+//     and (c) template `${...}` expressions are NOT rewritten. Prefer `var` or IIFE/helper functions for loop closures.
 //   NOT SUPPORTED (compile error!): optional chaining (`?.`), nullish coalescing (`??`), object spread (`{...obj}`), ES6 `class`, function default params (`fn(x = 1)`), `async`/`await`.
 
 declare function require(moduleId: string): any;
 declare const module: { exports: any };
 declare const exports: any;
 
-export type TickStatus = "SUCCESS" | "FAILURE" | "RUNNING";
+export type TickStatus = "SUCCESS" | "FAILURE" | "RUNNING" | "IDLE";
 export type NavStatus = "ARRIVED" | "MOVING" | "STUCK";
 export type DirectionName = "down" | "up" | "north" | "south" | "west" | "east";
 
@@ -33,8 +36,6 @@ export interface CoreBtModule {
   parallel(name: string, branches: BTNodeFn[]): BTNodeFn;
   when(predicate: (ctx: BotContext, params?: any) => boolean, child: BTNodeFn): BTNodeFn;
   use(moduleName: string, defaultParams?: any): BTNodeFn;
-  succeed(fn: BTNodeFn): BTNodeFn;
-  fail(fn: BTNodeFn): BTNodeFn;
 }
 
 export interface RecipeIngredientView {
@@ -630,6 +631,14 @@ export interface BotContext {
     getBlockTextJson(x: number, y: number, z: number): string;
     getRecentSounds(maxAgeMs: number, maxDist: number): SoundEventView[];
     isBlockOpen(x: number, y: number, z: number): boolean;
+    /** True when the block has an empty collision shape (air, open fence gate, open door/trapdoor, tall grass, signs). False for closed gates, fences, walls, and solids. */
+    isBlockPassable(x: number, y: number, z: number): boolean;
+    /** Exact destroy progress per 20Hz tick with current main-hand tool, enchantments, effects, and water/air state (1.0 air, 0.0 occluded/unbreakable). */
+    getDestroyProgressPerTick(x: number, y: number, z: number): number;
+    /** Estimated 20Hz ticks to break `(x, y, z)` with current main-hand tool and physics state (0 air, -1 occluded/unloaded/unbreakable). */
+    estimateMineTicks(x: number, y: number, z: number): number;
+    /** Bounded 3D VoxelShape walking/stepping BFS verifying spatial enclosure integrity. Returns JSON `{ enclosed, escaped, timed_out, visited_cells, bounds: { min, max }, leak_cells, leak_blocks }` (flagging open gates/doors in `leak_blocks`). */
+    checkEnclosureJson(startX: number, startY: number, startZ: number, maxRadius: number, maxCells: number, entityHeight: number): string;
     canBeReplaced(x: number, y: number, z: number): boolean;
     isFullSolid(x: number, y: number, z: number): boolean;
     isClimbable(x: number, y: number, z: number): boolean;
@@ -638,9 +647,9 @@ export interface BotContext {
     isBedOccupied(x: number, y: number, z: number): boolean;
     getBlockTags(x: number, y: number, z: number): string[];
     hasBlockTag(x: number, y: number, z: number, tagId: string): boolean;
-    /** Line-of-sight block scan (supports comma-separated substrings and `#tag` entries). */
+    /** Exposed-face block scan (uses `hasExposedFace`, supports comma-separated substrings and `#tag` entries; use `scanVisibleBlocks` for strict visual LOS). */
     scanBlocks(filterSubstrOrTag: string, radius: number, verticalRange: number, maxResults: number): BlockTarget[];
-    /** Surface heightmap block scan within honest visual LOS (max radius 48). */
+    /** Surface heightmap exposed-face block scan (uses `hasExposedFace`, max radius 48; use `scanVisibleBlocks` for strict visual LOS). */
     scanSurfaceBlocks(filterSubstrOrTag: string, radius: number, maxResults: number): BlockTarget[];
     scanBlocksByTag(tagId: string, radius: number, verticalRange: number, maxResults: number): BlockTarget[];
     scanSurfaceBlocksByTag(tagId: string, radius: number, maxResults: number): BlockTarget[];

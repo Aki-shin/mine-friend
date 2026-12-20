@@ -600,4 +600,15 @@ class PersistenceAndSecurityTest {
         nonPrimText.add("text", new JsonObject());
         assertThrows(IllegalArgumentException.class, () -> McpMemoryAndConnectionTools.validateAndBuildSignalData(nonPrimText));
     }
+
+    @Test
+    void perceptionPolicyFakePlayerFilterAndNullSafety() {
+        assertFalse(dev.minefriend.world.PerceptionPolicy.isRealHumanPlayer(null));
+        assertFalse(dev.minefriend.world.PerceptionPolicy.isFakePlayerClass(null));
+        assertFalse(dev.minefriend.world.PerceptionPolicy.isFakePlayerClass(String.class));
+        assertTrue(dev.minefriend.world.PerceptionPolicy.isFakePlayerClass(TestFakePlayer.class));
+        assertFalse(dev.minefriend.world.PerceptionPolicy.hasVisualEntityLos(null, null, null));
+    }
+
+    private static final class TestFakePlayer {}
 }

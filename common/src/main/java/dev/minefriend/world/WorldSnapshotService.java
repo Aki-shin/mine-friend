@@ -418,19 +418,7 @@ public final class WorldSnapshotService {
     }
 
     private static boolean hasExposedFace(Level level, BlockPos pos) {
-        BlockPos.MutableBlockPos nb = new BlockPos.MutableBlockPos();
-        for (Direction dir : Direction.values()) {
-            nb.setWithOffset(pos, dir);
-            if (!level.isLoaded(nb)) continue;
-            BlockState nState = level.getBlockState(nb);
-            if (nState.isAir()
-                    || !nState.getFluidState().isEmpty()
-                    || !nState.isCollisionShapeFullBlock(level, nb)
-                    || !nState.isSolidRender(level, nb)) {
-                return true;
-            }
-        }
-        return false;
+        return PerceptionPolicy.hasExposedFaceLoaded(level, pos);
     }
 
     public static boolean isFriendHoverOrCreativeFlying(Level level, Player friend) {
@@ -487,18 +475,7 @@ public final class WorldSnapshotService {
     }
 
     public static boolean hasVisualEntityLos(Level level, Player player, Entity target) {
-        if (level == null || player == null || target == null) return false;
-        if (target.isSpectator() || target.isInvisibleTo(player)) return false;
-        Vec3 start = player.getEyePosition();
-        for (double frac : new double[]{0.88, 0.6, 0.3}) {
-            Vec3 end = target.position().add(0.0, target.getBbHeight() * frac, 0.0);
-            BlockHitResult hit = level.clip(new ClipContext(
-                    start, end, ClipContext.Block.VISUAL, ClipContext.Fluid.NONE, player));
-            if (hit.getType() == HitResult.Type.MISS && !hasOpaqueLavaBetween(level, player, start, end, null, 32)) {
-                return true;
-            }
-        }
-        return false;
+        return PerceptionPolicy.hasVisualEntityLos(level, player, target);
     }
 
     public static boolean hasOpaqueLavaBetween(Level level, Player player, Vec3 from, Vec3 to, BlockPos ignoreTarget, int maxHops) {
@@ -581,10 +558,7 @@ public final class WorldSnapshotService {
     }
 
     public static boolean isTransparentOrOpenFace(Level level, BlockPos nb, BlockState nState) {
-        return nState.isAir()
-                || !nState.getFluidState().isEmpty()
-                || !nState.isCollisionShapeFullBlock(level, nb)
-                || !nState.isSolidRender(level, nb);
+        return PerceptionPolicy.isTransparentOrOpenFace(level, nb, nState);
     }
 
     public static boolean hasVisualBlockLos(Level level, Player player, BlockPos target) {

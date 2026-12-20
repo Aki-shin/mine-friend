@@ -31,6 +31,7 @@ final class JsTaskQueue {
     private final AtomicLong taskSeq = new AtomicLong(0L);
     private volatile String trackedHeadTaskId = "";
     private volatile long trackedHeadStartedAtMs = 0L;
+    private volatile long pausedAtMs = 0L;
     private volatile int trackedHeadStallTimeoutSec = 0;
 
     private final MineFriendConfig config;
@@ -229,11 +230,33 @@ final class JsTaskQueue {
         return trackedHeadStallTimeoutSec;
     }
 
+    void onPause() {
+        synchronized (queue) {
+            if (pausedAtMs == 0L) {
+                pausedAtMs = System.currentTimeMillis();
+            }
+        }
+    }
+
+    void onResume() {
+        synchronized (queue) {
+            if (pausedAtMs > 0L) {
+                long delta = Math.max(0L, System.currentTimeMillis() - pausedAtMs);
+                if (trackedHeadStartedAtMs > 0L) {
+                    trackedHeadStartedAtMs += delta;
+                }
+                pausedAtMs = 0L;
+            }
+        }
+    }
+
     double getTrackedHeadAgeSecOrZero() {
         String id = trackedHeadTaskId;
         long started = trackedHeadStartedAtMs;
+        long paused = pausedAtMs;
         if (id != null && !id.isEmpty() && started > 0L) {
-            return Math.max(0.0, (System.currentTimeMillis() - started) / 1000.0);
+            long ref = paused > 0L ? paused : System.currentTimeMillis();
+            return Math.max(0.0, (ref - started) / 1000.0);
         }
         return -1.0;
     }

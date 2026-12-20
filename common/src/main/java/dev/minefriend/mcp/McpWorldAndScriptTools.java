@@ -66,7 +66,7 @@ final class McpWorldAndScriptTools {
         JsBrainEngine jb = comp != null ? comp.getJsBrain() : runtime.getJsBrain();
         StateDiffTracker dt = comp != null ? comp.getStateDiffTracker() : standaloneDiffTracker;
 
-        int timeoutSec = Math.max(1, Math.min(120, McpAuthAndSessionGuard.intArg(args, "timeout_sec", 45)));
+        int timeoutSec = Math.max(1, Math.min(300, McpAuthAndSessionGuard.intArg(args, "timeout_sec", 45)));
         String diffCursor = McpAuthAndSessionGuard.strArg(args, "diff_cursor", "default");
         boolean includeFull = McpAuthAndSessionGuard.boolArg(args, "include_full_snapshot", false);
         boolean includeAudio = McpAuthAndSessionGuard.boolArg(args, "include_audio", true);
@@ -154,37 +154,50 @@ final class McpWorldAndScriptTools {
                 jb == null || jb.isBrainEnabled()
         );
         boolean hasDiffChanges = diff != null && diff.has("has_changes") && diff.get("has_changes").getAsBoolean();
-        boolean cheapIdleTimeout = !includeFull && batch.isEmpty() && !hasDiffChanges && actArr.isEmpty();
-        if (!cheapIdleTimeout) {
-            payload.add("recent_activity_log", actArr);
-        }
-        payload.add("state_diff", diff);
-
-        if (includeFull) {
-            if (st != null) {
-                JsonObject fullB = guard.buildEnrichedBottleneck(st, jb, 10);
-                payload.add("cognitive_bottleneck", fullB);
-                if (dt != null && jb != null) {
-                    String sn = fullB.has("skill_names") ? fullB.get("skill_names").toString() : null;
-                    JsonObject apObj = jb.getActiveParamsObject();
-                    dt.recordSentHashes(diffCursor, sn, apObj != null ? apObj.toString() : "{}");
-                }
+        boolean firstSnapshot = diff != null && diff.has("first_snapshot") && diff.get("first_snapshot").getAsBoolean();
+        boolean snapUnavailable = diff != null && diff.has("snapshot_unavailable") && diff.get("snapshot_unavailable").getAsBoolean();
+        boolean hasMotion = diff != null && diff.has("motion");
+        boolean cheapIdleTimeout = !includeFull && batch.isEmpty() && !hasDiffChanges && actArr.isEmpty()
+                && !morePending && droppedSinceLastWait == 0 && !firstSnapshot && !snapUnavailable && !hasMotion;
+        if (cheapIdleTimeout) {
+            JsonObject minimal = new JsonObject();
+            if (comp != null) {
+                minimal.addProperty("companion", comp.getDisplayName());
             }
-            if (snap != null) {
-                if (jb != null) {
-                    snap.add("brain", jb.getStatusJson());
-                }
-                payload.add("world_snapshot", snap);
+            minimal.addProperty("timed_out", true);
+            minimal.addProperty("has_changes", false);
+            if (diff != null && diff.has("elapsed_sec")) {
+                minimal.add("elapsed_sec", diff.get("elapsed_sec"));
             }
-        } else if (batch.isEmpty()) {
-            if (!cheapIdleTimeout) {
-                payload.add("status_summary", buildCompactStatusSummary(snap, comp, st, jb));
-            }
+            payload = minimal;
         } else {
-            if (st != null) {
-                payload.add("cognitive_bottleneck", buildCompactBottleneck(st, jb, 6, dt, diffCursor));
+            payload.add("recent_activity_log", actArr);
+            payload.add("state_diff", diff);
+
+            if (includeFull) {
+                if (st != null) {
+                    JsonObject fullB = guard.buildEnrichedBottleneck(st, jb, 10);
+                    payload.add("cognitive_bottleneck", fullB);
+                    if (dt != null && jb != null) {
+                        String sn = fullB.has("skill_names") ? fullB.get("skill_names").toString() : null;
+                        JsonObject apObj = jb.getActiveParamsObject();
+                        dt.recordSentHashes(diffCursor, sn, apObj != null ? apObj.toString() : "{}");
+                    }
+                }
+                if (snap != null) {
+                    if (jb != null) {
+                        snap.add("brain", jb.getStatusJson());
+                    }
+                    payload.add("world_snapshot", snap);
+                }
+            } else if (batch.isEmpty()) {
+                payload.add("status_summary", buildCompactStatusSummary(snap, comp, st, jb));
+            } else {
+                if (st != null) {
+                    payload.add("cognitive_bottleneck", buildCompactBottleneck(st, jb, 6, dt, diffCursor));
+                }
+                payload.add("world_summary", buildCompactWorldSummary(snap, jb, dt, diffCursor));
             }
-            payload.add("world_summary", buildCompactWorldSummary(snap, jb, dt, diffCursor));
         }
 
         JsonArray content = new JsonArray();
@@ -496,8 +509,10 @@ final class McpWorldAndScriptTools {
                 }
                 yield McpAuthAndSessionGuard.toolTextSuccess(actRes);
             }
-            case "pause" -> McpAuthAndSessionGuard.toolTextSuccess(jb.setPaused(true));
-            case "resume" -> McpAuthAndSessionGuard.toolTextSuccess(jb.setPaused(false));
+            case "pause" -> McpAuthAndSessionGuard.toolTextSuccess(
+                    comp != null ? comp.setBrainPaused(true, "mcp", "agent") : jb.setPaused(true));
+            case "resume" -> McpAuthAndSessionGuard.toolTextSuccess(
+                    comp != null ? comp.setBrainPaused(false, "mcp", "agent") : jb.setPaused(false));
             default -> McpAuthAndSessionGuard.toolError("Unsupported activate_behavior action: " + action);
         };
     }

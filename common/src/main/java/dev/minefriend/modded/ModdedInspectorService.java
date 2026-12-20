@@ -164,14 +164,15 @@ public final class ModdedInspectorService {
             return unloaded;
         }
         if (explicitPos != null) {
-            double distSq = self.distanceToSqr(Vec3.atCenterOf(pos));
-            if (distSq > 256.0) {
+            double maxDist = dev.minefriend.world.PerceptionPolicy.MAX_INSPECT_RADIUS;
+            double distSq = self.getEyePosition().distanceToSqr(Vec3.atCenterOf(pos));
+            if (distSq > maxDist * maxDist) {
                 JsonObject far = new JsonObject();
                 far.addProperty("found", false);
                 far.addProperty("reason", "Target coordinates are farther than 16m");
                 return far;
             }
-            if (distSq > 64.0 && !isBlockExposed(level, pos)) {
+            if (!dev.minefriend.world.PerceptionPolicy.canInspectBlock(self, pos) && !isBlockExposed(level, pos)) {
                 JsonObject buried = new JsonObject();
                 buried.addProperty("found", false);
                 buried.addProperty("reason", "Target block is buried/not exposed beyond 8m");
@@ -273,18 +274,7 @@ public final class ModdedInspectorService {
     }
 
     private static boolean isBlockExposed(Level level, BlockPos pos) {
-        if (level == null || !level.isLoaded(pos)) return false;
-        BlockPos.MutableBlockPos nb = new BlockPos.MutableBlockPos();
-        for (Direction dir : Direction.values()) {
-            nb.setWithOffset(pos, dir);
-            if (!level.isLoaded(nb)) continue;
-            BlockState nState = level.getBlockState(nb);
-            if (nState.isAir() || !nState.getFluidState().isEmpty()
-                    || !nState.isCollisionShapeFullBlock(level, nb) || !nState.isSolidRender(level, nb)) {
-                return true;
-            }
-        }
-        return false;
+        return dev.minefriend.world.PerceptionPolicy.hasExposedFaceLoaded(level, pos);
     }
 
     public static JsonObject inspectOpenContainer(Player player, String screenTitle) {

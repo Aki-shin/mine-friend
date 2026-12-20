@@ -6,6 +6,7 @@ import dev.minefriend.mixin.AbstractContainerMenuAccessor;
 import dev.minefriend.modded.ModdedInspectorService;
 import dev.minefriend.world.WorldSoundTracker;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
@@ -43,6 +44,11 @@ import net.minecraft.world.level.block.entity.SignBlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.block.state.properties.Property;
+import net.minecraft.world.phys.shapes.VoxelShape;
+
+import java.util.ArrayDeque;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.material.FluidState;
 import net.minecraft.world.level.LightLayer;
@@ -225,6 +231,197 @@ public final class BotSensorsApi {
         if (!vision.canSenseBlockAt(x, y, z)) return false;
         BlockState st = state.level.getBlockState(new BlockPos(x, y, z));
         return st.hasProperty(BlockStateProperties.OPEN) && st.getValue(BlockStateProperties.OPEN);
+    }
+
+    /**
+     * Returns true when the block at (x, y, z) has an empty collision shape (air, open fence gate,
+     * open door/trapdoor, tall grass, signs, etc.) and false for closed gates, fences, walls, or solids.
+     */
+    public boolean isBlockPassable(int x, int y, int z) {
+        if (!vision.canSenseBlockAt(x, y, z)) return false;
+        BlockPos bp = new BlockPos(x, y, z);
+        return state.level.getBlockState(bp).getCollisionShape(state.level, bp).isEmpty();
+    }
+
+    /**
+     * Exact server/client destroy progress per 20Hz tick for the companion's current main-hand tool,
+     * enchantments, effects, and water/air state. Returns 1.0 for air, 0.0 for occluded/unloaded/unbreakable.
+     */
+    public float getDestroyProgressPerTick(int x, int y, int z) {
+        if (state.level == null || state.player == null || !vision.canSenseBlockAt(x, y, z)) {
+            return 0.0f;
+        }
+        BlockPos bp = new BlockPos(x, y, z);
+        BlockState st = state.level.getBlockState(bp);
+        if (st.isAir()) return 1.0f;
+        float delta = st.getDestroyProgress(state.player, state.level, bp);
+        return Float.isFinite(delta) && delta > 0.0f ? delta : 0.0f;
+    }
+
+    /**
+     * Estimated 20Hz ticks to break (x, y, z) with the current main-hand tool and physics state.
+     * Returns 0 for air, -1 for occluded/unloaded/unbreakable.
+     */
+    public int estimateMineTicks(int x, int y, int z) {
+        if (state.level == null || state.player == null || !vision.canSenseBlockAt(x, y, z)) {
+            return -1;
+        }
+        BlockPos bp = new BlockPos(x, y, z);
+        BlockState st = state.level.getBlockState(bp);
+        if (st.isAir()) return 0;
+        float delta = st.getDestroyProgress(state.player, state.level, bp);
+        if (!Float.isFinite(delta) || delta <= 0.0f) return -1;
+        return Math.max(1, (int) Math.ceil(1.0 / delta));
+    }
+
+    /**
+     * Bounded, mod-agnostic 3D VoxelShape walking/stepping flood-fill to verify spatial enclosure integrity.
+     * Detects open fence gates, doors, low walls, missing blocks, or step-out leaks without hardcoding block IDs.
+     */
+    public String checkEnclosureJson(int startX, int startY, int startZ, int maxRadius, int maxCells, double entityHeight) {
+        JsonObject out = new JsonObject();
+        if (state.level == null || state.player == null) {
+            out.addProperty("enclosed", false);
+            out.addProperty("escaped", false);
+            out.addProperty("timed_out", false);
+            out.addProperty("visited_cells", 0);
+            out.add("leak_cells", new JsonArray());
+            out.add("leak_blocks", new JsonArray());
+            return BridgeTickState.COMPACT_GSON.toJson(out);
+        }
+        int rad = Math.max(2, Math.min(24, maxRadius));
+        int cap = Math.max(16, Math.min(1024, maxCells));
+        double entH = Double.isFinite(entityHeight) ? Math.max(0.4, Math.min(2.5, entityHeight)) : 1.0;
+        int clearanceBlocks = Math.max(1, (int) Math.ceil(entH - 1e-6));
+        long deadlineNs = System.nanoTime() + 3_000_000L;
+
+        ArrayDeque<long[]> q = new ArrayDeque<>();
+        HashSet<Long> visited = new HashSet<>();
+        JsonArray leakCells = new JsonArray();
+        LinkedHashMap<Long, JsonObject> leakBlocks = new LinkedHashMap<>();
+        boolean escaped = false;
+        boolean timedOut = false;
+
+        int minX = startX, maxX = startX, minY = startY, maxY = startY, minZ = startZ, maxZ = startZ;
+        long startKey = BlockPos.asLong(startX, startY, startZ);
+        visited.add(startKey);
+        q.addLast(new long[]{startX, startY, startZ});
+        Direction[] horizDirs = {Direction.NORTH, Direction.SOUTH, Direction.WEST, Direction.EAST};
+
+        while (!q.isEmpty()) {
+            if (System.nanoTime() > deadlineNs) {
+                timedOut = true;
+                break;
+            }
+            long[] cur = q.pollFirst();
+            int cx = (int) cur[0], cy = (int) cur[1], cz = (int) cur[2];
+            if (cx < minX) minX = cx;
+            if (cx > maxX) maxX = cx;
+            if (cy < minY) minY = cy;
+            if (cy > maxY) maxY = cy;
+            if (cz < minZ) minZ = cz;
+            if (cz > maxZ) maxZ = cz;
+
+            double curFloorTop = getFloorCollisionTop(cx, cy - 1, cz);
+            for (Direction d : horizDirs) {
+                int nx = cx + d.getStepX();
+                int nz = cz + d.getStepZ();
+                int cheb = Math.max(Math.abs(nx - startX), Math.abs(nz - startZ));
+
+                for (int dy = -1; dy <= 1; dy++) {
+                    int ny = cy + dy;
+                    if (!vision.canSenseBlockAt(nx, ny, nz)) continue;
+                    double targetFloorTop = getFloorCollisionTop(nx, ny - 1, nz);
+                    if (targetFloorTop <= 0.0) continue;
+                    // Reject stepping onto tall colliders (>1.05 rise such as fences/walls) unless already at comparable height
+                    double rise = (ny + targetFloorTop - 1.0) - (cy + curFloorTop - 1.0);
+                    if (rise > 1.05) continue;
+                    if (!hasVerticalClearance(nx, ny, nz, clearanceBlocks)) continue;
+                    if (dy == 1 && !hasVerticalClearance(cx, cy + 1, cz, clearanceBlocks)) continue;
+
+                    long nKey = BlockPos.asLong(nx, ny, nz);
+                    if (cheb > rad) {
+                        escaped = true;
+                        if (leakCells.size() < 8) {
+                            JsonArray lc = new JsonArray();
+                            lc.add(nx);
+                            lc.add(ny);
+                            lc.add(nz);
+                            leakCells.add(lc);
+                        }
+                        recordLeakBlockIfNonAir(leakBlocks, nx, ny, nz);
+                        continue;
+                    }
+                    recordLeakBlockIfNonAir(leakBlocks, nx, ny, nz);
+                    if (!visited.add(nKey)) continue;
+                    if (visited.size() >= cap) {
+                        escaped = true;
+                        break;
+                    }
+                    q.addLast(new long[]{nx, ny, nz});
+                }
+                if (visited.size() >= cap) break;
+            }
+            if (visited.size() >= cap) break;
+        }
+
+        out.addProperty("enclosed", !escaped && !timedOut);
+        out.addProperty("escaped", escaped);
+        out.addProperty("timed_out", timedOut);
+        out.addProperty("visited_cells", visited.size());
+        JsonObject bounds = new JsonObject();
+        JsonArray bMin = new JsonArray();
+        bMin.add(minX); bMin.add(minY); bMin.add(minZ);
+        JsonArray bMax = new JsonArray();
+        bMax.add(maxX); bMax.add(maxY); bMax.add(maxZ);
+        bounds.add("min", bMin);
+        bounds.add("max", bMax);
+        out.add("bounds", bounds);
+        out.add("leak_cells", leakCells);
+        JsonArray lbArr = new JsonArray();
+        for (JsonObject lb : leakBlocks.values()) {
+            lbArr.add(lb);
+        }
+        out.add("leak_blocks", lbArr);
+        return BridgeTickState.COMPACT_GSON.toJson(out);
+    }
+
+    private double getFloorCollisionTop(int x, int y, int z) {
+        BlockPos bp = new BlockPos(x, y, z);
+        if (state.level == null || !state.level.isLoaded(bp)) return -1.0;
+        VoxelShape shape = state.level.getBlockState(bp).getCollisionShape(state.level, bp);
+        if (shape.isEmpty()) return 0.0;
+        return shape.max(Direction.Axis.Y);
+    }
+
+    private boolean hasVerticalClearance(int x, int y, int z, int blocks) {
+        for (int i = 0; i < blocks; i++) {
+            BlockPos bp = new BlockPos(x, y + i, z);
+            if (state.level == null || !state.level.isLoaded(bp)) return false;
+            if (!state.level.getBlockState(bp).getCollisionShape(state.level, bp).isEmpty()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private void recordLeakBlockIfNonAir(LinkedHashMap<Long, JsonObject> out, int x, int y, int z) {
+        if (out.size() >= 8) return;
+        long key = BlockPos.asLong(x, y, z);
+        if (out.containsKey(key)) return;
+        BlockPos bp = new BlockPos(x, y, z);
+        if (state.level == null || !state.level.isLoaded(bp)) return;
+        BlockState st = state.level.getBlockState(bp);
+        if (st.isAir()) return;
+        if (!st.hasProperty(BlockStateProperties.OPEN)) return;
+        if (!st.getValue(BlockStateProperties.OPEN)) return;
+        JsonObject lb = new JsonObject();
+        lb.addProperty("x", x);
+        lb.addProperty("y", y);
+        lb.addProperty("z", z);
+        lb.addProperty("id", BridgeTickState.blockId(st.getBlock()));
+        lb.addProperty("open", true);
+        out.put(key, lb);
     }
 
     public boolean canBeReplaced(int x, int y, int z) {

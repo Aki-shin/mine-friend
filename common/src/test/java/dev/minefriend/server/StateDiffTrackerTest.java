@@ -270,4 +270,46 @@ class StateDiffTrackerTest {
         JsonObject activeDiff = tracker.computeAndAdvance("zm", snapshot(5.0, 20, 0, 0), presence(true), "behaviors/kernel", "idle", "g", Set.of(), active);
         assertTrue(activeDiff.has("motion"), "Motion block must be kept when task_age_sec >= 0.05");
     }
+
+    @Test
+    void quietTimeoutDoesNotRatchetBaselineAndTracksWeatherHazardsAndUnconditionalFriendAlive() {
+        StateDiffTracker tracker = new StateDiffTracker();
+        BotHardwareBridge.ActionTelemetrySnapshot idle = new BotHardwareBridge.ActionTelemetrySnapshot(
+                Map.of(), Map.of(), List.of(), 0.0, 0L, 0L, 0L, 0.0);
+
+        JsonObject s0 = snapshot(10.0, 20, 0, 0);
+        s0.addProperty("is_raining", false);
+        JsonObject f0 = new JsonObject();
+        f0.addProperty("name", "Alex");
+        f0.addProperty("same_dimension", true);
+        f0.addProperty("visible", false);
+        f0.addProperty("is_alive", true);
+        f0.addProperty("distance", 20.0);
+        s0.add("friend", f0);
+        tracker.computeAndAdvance("drift", s0, presence(true), "behaviors/kernel", "idle", "g", Set.of(), idle);
+
+        // First sub-threshold move (+0.15m < 0.25m) -> no change, MUST keep baseline at 10.0
+        JsonObject s1 = s0.deepCopy();
+        s1.getAsJsonObject("self").getAsJsonObject("pos").addProperty("x", 10.15);
+        JsonObject d1 = tracker.computeAndAdvance("drift", s1, presence(true), "behaviors/kernel", "idle", "g", Set.of(), idle);
+        assertFalse(d1.get("has_changes").getAsBoolean());
+
+        // Second sub-threshold move (+0.15m more -> 10.30m vs 10.0m anchor) -> MUST report moved_blocks
+        JsonObject s2 = s0.deepCopy();
+        s2.getAsJsonObject("self").getAsJsonObject("pos").addProperty("x", 10.30);
+        JsonObject d2 = tracker.computeAndAdvance("drift", s2, presence(true), "behaviors/kernel", "idle", "g", Set.of(), idle);
+        assertTrue(d2.get("has_changes").getAsBoolean());
+        assertTrue(d2.has("moved_blocks"));
+
+        // Weather, self hazard, and occluded friend death must emit deltas
+        JsonObject s3 = s2.deepCopy();
+        s3.addProperty("is_raining", true);
+        s3.getAsJsonObject("self").addProperty("on_fire", true);
+        s3.getAsJsonObject("friend").addProperty("is_alive", false);
+        JsonObject d3 = tracker.computeAndAdvance("drift", s3, presence(true), "behaviors/kernel", "idle", "g", Set.of(), idle);
+        assertTrue(d3.get("has_changes").getAsBoolean());
+        assertTrue(d3.get("is_raining_changed").getAsBoolean());
+        assertTrue(d3.get("on_fire_changed").getAsBoolean());
+        assertFalse(d3.get("friend_alive_changed").getAsBoolean());
+    }
 }

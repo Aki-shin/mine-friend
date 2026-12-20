@@ -23,7 +23,7 @@ final class McpToolSchemaRegistry {
         // 1. wait_for_event
         JsonObject waitProps = new JsonObject();
         addCompanionScopeProps(waitProps);
-        waitProps.add("timeout_sec", prop("integer", "Seconds to wait for voice, chat, death, or alerts (5-120, default 45)."));
+        waitProps.add("timeout_sec", prop("integer", "Seconds to wait for voice, chat, death, or alerts (5-300, default 45; values >60s may hit MCP host tool timeouts and delay state_diff-only observations)."));
         waitProps.add("diff_cursor", prop("string", "Optional cursor ID for computing incremental `state_diff` since the previous wakeup (e.g. 'sensory', 'brain', or 'default')."));
         waitProps.add("include_full_snapshot", prop("boolean", "Include full `world_snapshot` and verbose `learned_skills` catalog instead of compact diff-centric summary (default false)."));
         waitProps.add("include_audio", prop("boolean", "Include inline base64 audio blocks for recent `voice_utterance` events (capped at 2 per response; default true)."));

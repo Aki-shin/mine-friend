@@ -339,8 +339,7 @@ public final class ServerCompanionManager {
         String preferred = config != null ? config.getFriendUsername() : "";
         ServerPlayer fallback = null;
         for (ServerPlayer sp : server.getPlayerList().getPlayers()) {
-            if (sp instanceof CompanionServerPlayer) continue;
-            if (sp.isSpectator()) continue;
+            if (!dev.minefriend.world.PerceptionPolicy.isRealHumanPlayer(sp)) continue;
             if (!preferred.isEmpty() && preferred.equalsIgnoreCase(sp.getGameProfile().getName())) {
                 return sp;
             }

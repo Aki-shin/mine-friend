@@ -64,6 +64,15 @@ public final class McpStdioBridge {
                                 out.println(reply);
                             }
                         }
+                    } catch (java.net.http.HttpTimeoutException timeoutEx) {
+                        String rawId = extractTopLevelRawField(trimmed, "id");
+                        if (rawId != null && !rawId.isBlank() && !"null".equals(rawId)) {
+                            String timeoutReply = "{\"jsonrpc\":\"2.0\",\"id\":" + rawId
+                                    + ",\"error\":{\"code\":-32001,\"message\":\"MCP request timed out waiting for server response (server is still running; retry wait_for_event).\"}}";
+                            synchronized (outLock) {
+                                out.println(timeoutReply);
+                            }
+                        }
                     } catch (Exception offlineEx) {
                         String offlineReply = handleOfflineRpc(trimmed, targetEndpoint, offlineToolsJson);
                         if (offlineReply != null) {
@@ -115,6 +124,8 @@ public final class McpStdioBridge {
         HttpResponse<String> resp;
         try {
             resp = sendRpcPost(client, uri, trimmedJsonLine, currentSid, authToken);
+        } catch (java.net.http.HttpTimeoutException timeoutEx) {
+            throw timeoutEx;
         } catch (Exception ex) {
             if (currentSid != null && !currentSid.isEmpty()) {
                 sessionIdRef.compareAndSet(currentSid, "");
@@ -235,7 +246,7 @@ public final class McpStdioBridge {
 
     private static HttpResponse<String> sendRpcPost(HttpClient client, URI uri, String body, String sessionId, String authToken) throws Exception {
         HttpRequest.Builder reqBuilder = HttpRequest.newBuilder(uri)
-                .timeout(Duration.ofSeconds(130))
+                .timeout(Duration.ofSeconds(330))
                 .header("Content-Type", "application/json; charset=utf-8");
         if (sessionId != null && !sessionId.isEmpty()) {
             reqBuilder.header("Mcp-Session-Id", sessionId);

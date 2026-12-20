@@ -1050,4 +1050,64 @@ class JsBrainAndDefaultLibraryTest {
             engine.shutdown();
         }
     }
+
+    @Test
+    void nestedSkillCatalogTransitiveSelectiveReloadAndPauseFreezesTaskAge(@TempDir Path tmp) throws Exception {
+        MineFriendConfig cfg = MineFriendConfig.load(tmp.resolve("bot_transitive"));
+        Path ws = cfg.getBaseDir();
+        DefaultBrainLibrary.ensureUnpacked(ws);
+        Files.createDirectories(ws.resolve("skills/modx"));
+        Files.writeString(ws.resolve("skills/modx/dep_a.js"),
+                "// @skill: Helper dep\nmodule.exports = { val: function() { return 'v1'; } };\n", StandardCharsets.UTF_8);
+        Files.writeString(ws.resolve("skills/modx/caller_b.js"),
+                "// @skill: Caller skill\nvar dep = require('skills/modx/dep_a');\nmodule.exports = { tick: function(ctx) { ctx.state.setScratch('dep_val', dep.val()); return 'RUNNING'; } };\n",
+                StandardCharsets.UTF_8);
+
+        EventBusQueue bus = new EventBusQueue();
+        AgentStateService state = new AgentStateService(ws);
+        WorldMapService map = new WorldMapService(ws);
+        JsBrainEngine engine = new JsBrainEngine(cfg, bus);
+        try {
+            BotHardwareBridge bridge = new BotHardwareBridge(null, null, state, bus, engine, map, null);
+
+            // 1. Nested skill discovery
+            JsonArray catalog = engine.buildLearnedSkillsCatalogJson();
+            boolean foundNested = false;
+            for (var el : catalog) {
+                if ("skills/modx/caller_b".equals(el.getAsJsonObject().get("module").getAsString())) {
+                    foundNested = true;
+                    break;
+                }
+            }
+            assertTrue(foundNested, "Catalog must discover nested skills/modx/caller_b");
+
+            // 2. Run caller_b which caches require('skills/modx/dep_a')
+            JsonObject t = new JsonObject();
+            t.addProperty("id", "dep_task");
+            t.addProperty("module", "skills/modx/caller_b");
+            engine.enqueueTask(t, false);
+            engine.tick(bridge);
+            assertEquals("v1", state.readAll().getAsJsonObject("wm").getAsJsonObject("scratchpad").get("dep_val").getAsString());
+
+            // 3. Edit dep_a -> selective reload MUST transitively invalidate caller_b!
+            Files.writeString(ws.resolve("skills/modx/dep_a.js"),
+                    "// @skill: Helper dep\nmodule.exports = { val: function() { return 'v2'; } };\n", StandardCharsets.UTF_8);
+            JsonObject reloadRes = engine.reloadSingleOrValidateModule("skills/modx/dep_a");
+            assertEquals("selective_module_reload", reloadRes.get("hot_reload_mode").getAsString());
+            assertTrue(reloadRes.has("invalidated_modules"), "Must report transitively invalidated callers: " + reloadRes);
+            engine.tick(bridge);
+            assertEquals("v2", state.readAll().getAsJsonObject("wm").getAsJsonObject("scratchpad").get("dep_val").getAsString(),
+                    "Caller holding cached require() must reload after dependency edit");
+
+            // 4. Pause freezes task age
+            engine.onPause();
+            double ageAtPause = engine.getCurrentTaskAgeSec();
+            Thread.sleep(60L);
+            double ageWhilePaused = engine.getCurrentTaskAgeSec();
+            assertEquals(ageAtPause, ageWhilePaused, 0.05);
+            engine.onResume();
+        } finally {
+            engine.shutdown();
+        }
+    }
 }

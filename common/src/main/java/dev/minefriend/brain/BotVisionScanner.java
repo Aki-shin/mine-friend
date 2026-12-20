@@ -168,11 +168,12 @@ final class BotVisionScanner {
         BlockPos bp = new BlockPos(x, y, z);
         if (!level.isLoaded(bp)) return false;
         double distSq = bp.distToCenterSqr(player.getEyePosition());
-        if (distSq <= 144.0 || bp.equals(player.blockPosition().below())) return true;
+        if (distSq <= dev.minefriend.world.PerceptionPolicy.NEAR_BLOCK_RADIUS_SQ || bp.equals(player.blockPosition().below())) return true;
         boolean recentlyInteracted = bp.equals(state.lastInteractedBlockPos)
                 && (System.currentTimeMillis() - state.lastInteractedBlockMs) <= 5000L;
         if (recentlyInteracted && distSq <= 256.0) return true;
-        return distSq <= 48.0 * 48.0 && hasExposedFaceLoaded(bp);
+        return distSq <= dev.minefriend.world.PerceptionPolicy.FRIEND_ACTION_LOS_MAX_DIST * dev.minefriend.world.PerceptionPolicy.FRIEND_ACTION_LOS_MAX_DIST
+                && hasExposedFaceLoaded(bp);
     }
 
     BotHardwareBridge.BlockTarget[] scanVisibleBlocks(String filterSubstr, int radius, int verticalRange, int maxResults, int minLight) {
@@ -258,8 +259,8 @@ final class BotVisionScanner {
         BlockPos bp = new BlockPos(x, y, z);
         if (level == null || player == null || !level.isLoaded(bp)) return false;
         double distSq = bp.distToCenterSqr(player.getEyePosition());
-        if (distSq > 256.0) return false;
-        if (distSq <= 64.0) return true;
+        if (distSq > dev.minefriend.world.PerceptionPolicy.MAX_INSPECT_RADIUS * dev.minefriend.world.PerceptionPolicy.MAX_INSPECT_RADIUS) return false;
+        if (dev.minefriend.world.PerceptionPolicy.canInspectBlock(player, bp)) return true;
         boolean recentlyInteracted = bp.equals(state.lastInteractedBlockPos)
                 && (System.currentTimeMillis() - state.lastInteractedBlockMs) <= 5000L;
         return recentlyInteracted || hasExposedFaceLoaded(bp);

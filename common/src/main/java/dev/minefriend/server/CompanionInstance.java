@@ -119,21 +119,8 @@ public final class CompanionInstance {
     private long lastMinorDamageEventMs = 0L;
     private long lastDrownEventMs = 0L;
     private long lastConsumedBuildSeq = 0L;
-    private final ActionStallTracker actionStallTracker = new ActionStallTracker();
+    private final CompanionPerceptionMonitor perceptionMonitor = new CompanionPerceptionMonitor();
     private long lastGoalEvalMs = 0L;
-    private java.util.UUID lastObservedFriendUuid = null;
-    private String lastObservedFriendDim = "";
-    private boolean hasObservedFriendBaseline = false;
-    private boolean lastObsFriendFlying = false;
-    private boolean lastObsFriendFallFlying = false;
-    private boolean lastObsFriendPassenger = false;
-    private String lastObsFriendVehicle = "";
-    private boolean lastObsFriendAlive = true;
-    private int consecutiveAirborneHoverTicks = 0;
-    private long lastFriendFlightEventMs = 0L;
-    private long lastFriendGlideEventMs = 0L;
-    private long lastFriendVehicleEventMs = 0L;
-    private long lastFriendLosSeenMs = 0L;
 
     // Overhead TextDisplay status state
     private volatile String customStatusLabel = "";
@@ -141,8 +128,6 @@ public final class CompanionInstance {
     private volatile String learningSkillLabel = "";
     private volatile long learningSkillExpiresAtMs = 0L;
     private volatile long listeningUntilMs = 0L;
-    private volatile UUID attentionSpeakerUuid = null;
-    private volatile long attentionUntilMs = 0L;
 
     // Auto-respawn & death-loop guard
     private static final long MAX_RESPAWN_DEFERRAL_MS = 300_000L;
@@ -151,21 +136,6 @@ public final class CompanionInstance {
     private volatile long lastAliveSinceMs = 0L;
     private volatile int consecutiveAutoRespawns = 0;
 
-    // Event-driven perception caches (item_received, hostile_noticed, novel_block_seen)
-    private String pendingPickupFrom = "";
-    private long pendingPickupWindowStartMs = 0L;
-    private final Map<String, Integer> pendingPickupCounts = new LinkedHashMap<>();
-    private final Map<Integer, Long> noticedHostilesExpiryMs = new LinkedHashMap<>();
-    private long lastHostileCheckMs = 0L;
-    private long lastHostileEventMs = 0L;
-    private int novelBlockBaselineRemaining = 2;
-    private boolean novelHasLastPos = false;
-    private double novelLastX = 0.0;
-    private double novelLastY = 0.0;
-    private double novelLastZ = 0.0;
-    private float novelLastYaw = 0.0f;
-    private long lastNovelScanMs = 0L;
-    private long lastNovelBlockEventMs = 0L;
     private final java.util.Map<String, CursorWaitState> cursorWaits = java.util.Collections.synchronizedMap(
             new java.util.LinkedHashMap<>(16, 0.75f, true) {
                 @Override
@@ -510,6 +480,7 @@ public final class CompanionInstance {
         this.jsBrain.clearTaskQueueSilently();
         this.jsBrain.clearTransientGoalParams(true);
         this.jsBrain.resetActiveBranchToIdle();
+        this.perceptionMonitor.resetOnLeaveOrDeath();
         this.hardwareBridge.resetAll();
         this.agentState.patchIntentionStatus("idle", "respawned");
         this.agentState.demoteActiveSelfGoalsOnStartup();
@@ -579,9 +550,7 @@ public final class CompanionInstance {
         bot.setItemPickupListener(this::onCompanionItemPickedUpInternal);
 
         this.lastAliveSinceMs = System.currentTimeMillis();
-        this.novelBlockBaselineRemaining = 2;
-        this.novelHasLastPos = false;
-        this.noticedHostilesExpiryMs.clear();
+        this.perceptionMonitor.resetOnSpawn();
 
         FakeClientConnection conn = new FakeClientConnection();
         conn.setOwner(bot);
@@ -724,6 +693,7 @@ public final class CompanionInstance {
         this.jsBrain.clearTaskQueueWithNotice("companion_died");
         this.jsBrain.clearTransientGoalParams(true);
         this.jsBrain.resetActiveBranchToIdle();
+        this.perceptionMonitor.resetOnLeaveOrDeath();
         this.hardwareBridge.resetAll();
         this.agentState.patchIntentionStatus("idle", "died");
         this.agentState.demoteActiveSelfGoalsOnStartup();
@@ -786,10 +756,8 @@ public final class CompanionInstance {
         awaitingRespawnSinceMs = 0L;
         awaitingRespawnInitialMs = 0L;
         consecutiveAutoRespawns = 0;
-        pendingPickupCounts.clear();
-        pendingPickupFrom = "";
         lastHealth = -1.0f;
-        actionStallTracker.reset();
+        perceptionMonitor.resetOnLeaveOrDeath();
         jsBrain.clearTaskQueueSilently();
         jsBrain.clearTransientGoalParams(false);
         config.saveSync();
@@ -855,10 +823,8 @@ public final class CompanionInstance {
         awaitingRespawn = false;
         awaitingRespawnSinceMs = 0L;
         awaitingRespawnInitialMs = 0L;
-        pendingPickupCounts.clear();
-        pendingPickupFrom = "";
         lastHealth = -1.0f;
-        actionStallTracker.reset();
+        perceptionMonitor.resetOnLeaveOrDeath();
     }
 
     private void stopActiveVoiceOutput() {
@@ -888,10 +854,36 @@ public final class CompanionInstance {
     }
 
     public void requestAttentionLook(UUID speakerUuid, long ttlMs) {
-        if (speakerUuid == null) return;
-        this.attentionSpeakerUuid = speakerUuid;
-        this.attentionUntilMs = Math.max(this.attentionUntilMs,
-                System.currentTimeMillis() + Math.max(400L, Math.min(8000L, ttlMs)));
+        perceptionMonitor.requestAttentionLook(speakerUuid, ttlMs);
+    }
+
+    public synchronized JsonObject setBrainPaused(boolean paused, String source, String actor) {
+        boolean prevEnabled = config.isBrainEnabled();
+        JsonObject res = jsBrain.setPaused(paused);
+        if (paused) {
+            jsBrain.onPause();
+            perceptionMonitor.resetStallTracker();
+        } else {
+            jsBrain.onResume();
+            eventBus.markActivityNow();
+        }
+        boolean nowEnabled = config.isBrainEnabled();
+        if (prevEnabled != nowEnabled) {
+            String src = (source == null || source.isBlank()) ? "system" : source;
+            String who = (actor == null || actor.isBlank()) ? "system" : actor;
+            JsonObject evData = new JsonObject();
+            evData.addProperty("source", src);
+            evData.addProperty("actor", who);
+            evData.addProperty("companion_name", getDisplayName());
+            if (paused) {
+                eventBus.publish("brain_paused",
+                        who + " paused " + getDisplayName() + " (" + src + ")", evData);
+            } else {
+                eventBus.publish("brain_resumed",
+                        who + " resumed " + getDisplayName() + " (" + src + ")", evData);
+            }
+        }
+        return res;
     }
 
     public boolean isListeningNow() {
@@ -899,45 +891,7 @@ public final class CompanionInstance {
     }
 
     private synchronized void onCompanionItemPickedUpInternal(CompanionServerPlayer bot, ItemEntity ie, int amount) {
-        if (bot == null || ie == null || amount <= 0) return;
-        Entity owner = ie.getOwner();
-        if (!(owner instanceof net.minecraft.world.entity.player.Player giver) || giver.getUUID().equals(bot.getUUID())) {
-            return;
-        }
-        boolean canIdentify = !giver.isInvisibleTo(bot)
-                && WorldSnapshotService.hasVisualEntityLos(bot.serverLevel(), bot, giver);
-        String from = canIdentify ? giver.getGameProfile().getName() : "unknown";
-        String itemId = BuiltInRegistries.ITEM.getKey(ie.getItem().getItem()).toString();
-        long nowMs = System.currentTimeMillis();
-        if (!pendingPickupCounts.isEmpty() && (!from.equals(pendingPickupFrom) || (nowMs - pendingPickupWindowStartMs) > 1500L)) {
-            flushPendingItemPickupsLocked();
-        }
-        if (pendingPickupCounts.isEmpty()) {
-            pendingPickupFrom = from;
-            pendingPickupWindowStartMs = nowMs;
-        }
-        pendingPickupCounts.merge(itemId, amount, Integer::sum);
-    }
-
-    private void flushPendingItemPickupsLocked() {
-        if (pendingPickupCounts.isEmpty()) return;
-        JsonArray itemsArr = new JsonArray();
-        List<String> summaryParts = new ArrayList<>();
-        for (Map.Entry<String, Integer> e : pendingPickupCounts.entrySet()) {
-            JsonObject o = new JsonObject();
-            o.addProperty("id", e.getKey());
-            o.addProperty("count", e.getValue());
-            itemsArr.add(o);
-            summaryParts.add(e.getValue() + "x " + e.getKey());
-        }
-        JsonObject evData = new JsonObject();
-        evData.addProperty("from", pendingPickupFrom);
-        evData.add("items", itemsArr);
-        String summary = "Received from " + pendingPickupFrom + ": " + String.join(", ", summaryParts);
-        pendingPickupCounts.clear();
-        pendingPickupFrom = "";
-        pendingPickupWindowStartMs = 0L;
-        eventBus.publish("item_received", summary, evData);
+        perceptionMonitor.onCompanionItemPickedUp(bot, ie, amount, eventBus);
     }
 
     private synchronized void tryAutoRespawnIfSilent(MinecraftServer server, long nowMs) {
@@ -1005,7 +959,7 @@ public final class CompanionInstance {
 
         if (awaitingRespawn || companion.isDeadOrDying()) {
             discardOverheadDisplay();
-            actionStallTracker.reset();
+            perceptionMonitor.resetStallTracker();
             if (companion.deathTime >= 20 || companion.isRemoved()) {
                 if (fakeConnection != null) {
                     fakeConnection.markClosed();
@@ -1034,7 +988,7 @@ public final class CompanionInstance {
             companion = null;
             fakeConnection = null;
             lastHealth = -1.0f;
-            actionStallTracker.reset();
+            perceptionMonitor.resetOnLeaveOrDeath();
             jsBrain.clearTaskQueueWithNotice("removed_externally");
             jsBrain.clearTransientGoalParams(false);
             config.saveSync();
@@ -1098,27 +1052,18 @@ public final class CompanionInstance {
                     d);
         }
 
-        if (!pendingPickupCounts.isEmpty() && (nowMs - pendingPickupWindowStartMs) >= 1000L) {
-            flushPendingItemPickupsLocked();
-        }
+        perceptionMonitor.maybeFlushPendingPickups(nowMs, eventBus);
         if (consecutiveAutoRespawns > 0 && lastAliveSinceMs > 0L && (nowMs - lastAliveSinceMs) >= 180_000L) {
             consecutiveAutoRespawns = 0;
         }
 
         ServerPlayer human = ServerCompanionManager.findHumanFriend(server, config);
-        if (config.isBrainEnabled()
+        boolean canLookAtSpeaker = config.isBrainEnabled()
                 && !companion.isGestureActive()
                 && !companion.isUsingItem()
                 && !hardwareBridge.wasBusyLastTick()
-                && (jsBrain.isPassiveBranchActive() || isPassiveBranch(jsBrain.getActiveBranchName()))
-                && attentionSpeakerUuid != null
-                && nowMs < attentionUntilMs) {
-            ServerPlayer speaker = server.getPlayerList().getPlayer(attentionSpeakerUuid);
-            if (speaker != null && !speaker.isRemoved() && speaker.serverLevel() == companion.serverLevel()
-                    && WorldSnapshotService.hasVisualEntityLos(companion.serverLevel(), companion, speaker)) {
-                companion.lookAtPoint(speaker.getEyePosition(), 24.0f);
-            }
-        }
+                && (jsBrain.isPassiveBranchActive() || isPassiveBranch(jsBrain.getActiveBranchName()));
+        perceptionMonitor.tickAttentionLook(server, companion, canLookAtSpeaker, nowMs);
         if (config.isBrainEnabled() && nowMs - lastGoalEvalMs >= 1000L) {
             lastGoalEvalMs = nowMs;
             long dayTicks = companion.serverLevel().getDayTime() % 24000L;
@@ -1135,7 +1080,7 @@ public final class CompanionInstance {
                         "Deferred goal ready" + (!goalId.isEmpty() ? " [" + goalId + "]" : "") + ": " + goalText,
                         evData);
             }
-            checkFriendStateTransitions(companion, human, nowMs);
+            perceptionMonitor.checkFriendStateTransitions(companion, human, nowMs, eventBus);
             if (runtime != null && human != null && !human.isSpectator()
                     && !human.isInvisibleTo(companion)
                     && human.serverLevel() == companion.serverLevel()
@@ -1167,9 +1112,9 @@ public final class CompanionInstance {
                             fb);
                 }
             }
-            tickHostileNoticed(companion, nowMs);
-            tickNovelBlockSeen(companion, nowMs);
-            tickActionStallWatchdog(companion, nowMs);
+            perceptionMonitor.tickHostileNoticed(companion, nowMs, eventBus);
+            perceptionMonitor.tickNovelBlockSeen(companion, nowMs, key, agentState, eventBus);
+            perceptionMonitor.tickActionStallWatchdog(companion, nowMs, config.isBrainEnabled(), jsBrain, hardwareBridge, eventBus);
         }
 
         companion.tickGesture(human);
@@ -1300,403 +1245,6 @@ public final class CompanionInstance {
         return new OverheadStatus("observing", "\u25E6 Observing", ChatFormatting.GRAY);
     }
 
-    private void checkFriendStateTransitions(CompanionServerPlayer bot, ServerPlayer human, long nowMs) {
-        if (bot == null || human == null || human.isRemoved() || bot.serverLevel() != human.serverLevel()) {
-            hasObservedFriendBaseline = false;
-            lastObservedFriendUuid = null;
-            lastObservedFriendDim = "";
-            consecutiveAirborneHoverTicks = 0;
-            return;
-        }
-        if (human.isSpectator() || human.isInvisibleTo(bot) || bot.distanceToSqr(human) > 48.0 * 48.0) {
-            hasObservedFriendBaseline = false;
-            lastObservedFriendUuid = null;
-            lastObservedFriendDim = "";
-            consecutiveAirborneHoverTicks = 0;
-            return;
-        }
-        java.util.UUID huuid = human.getUUID();
-        String dim = bot.serverLevel().dimension().location().toString();
-        if (hasObservedFriendBaseline && (!java.util.Objects.equals(lastObservedFriendUuid, huuid)
-                || !java.util.Objects.equals(lastObservedFriendDim, dim))) {
-            hasObservedFriendBaseline = false;
-            consecutiveAirborneHoverTicks = 0;
-        }
-
-        boolean alive = human.isAlive();
-        boolean flyingNow = WorldSnapshotService.isFriendHoverOrCreativeFlying(bot.serverLevel(), human);
-        boolean fallFlying = human.isFallFlying();
-        boolean passenger = human.isPassenger();
-        String vehicle = (passenger && human.getVehicle() != null)
-                ? BuiltInRegistries.ENTITY_TYPE.getKey(human.getVehicle().getType()).toString()
-                : "";
-
-        if (!hasObservedFriendBaseline) {
-            if (nowMs - lastFriendLosSeenMs < 2000L) {
-                return;
-            }
-            lastFriendLosSeenMs = nowMs;
-            if (!WorldSnapshotService.hasVisualEntityLos(bot.serverLevel(), bot, human)) {
-                return;
-            }
-            hasObservedFriendBaseline = true;
-            lastObservedFriendUuid = huuid;
-            lastObservedFriendDim = dim;
-            lastObsFriendFlying = flyingNow;
-            lastObsFriendFallFlying = fallFlying;
-            lastObsFriendPassenger = passenger;
-            lastObsFriendVehicle = vehicle;
-            lastObsFriendAlive = alive;
-            consecutiveAirborneHoverTicks = 0;
-            return;
-        }
-
-        if (flyingNow != lastObsFriendFlying) {
-            consecutiveAirborneHoverTicks++;
-        } else {
-            consecutiveAirborneHoverTicks = 0;
-        }
-        boolean flyingTransition = (consecutiveAirborneHoverTicks >= 2);
-        boolean fallFlyingChanged = (fallFlying != lastObsFriendFallFlying);
-        boolean vehicleChanged = (passenger != lastObsFriendPassenger)
-                || !java.util.Objects.equals(vehicle, lastObsFriendVehicle);
-        if (!flyingTransition && !fallFlyingChanged && !vehicleChanged) {
-            return;
-        }
-        if (!WorldSnapshotService.hasVisualEntityLos(bot.serverLevel(), bot, human)) {
-            return;
-        }
-
-        boolean flightReady = flyingTransition && (nowMs - lastFriendFlightEventMs >= 120_000L);
-        boolean glideReady = fallFlyingChanged && (nowMs - lastFriendGlideEventMs >= 25_000L);
-        boolean vehicleReady = vehicleChanged && (nowMs - lastFriendVehicleEventMs >= 25_000L);
-
-        com.google.gson.JsonArray changes = new com.google.gson.JsonArray();
-        if (flyingTransition) {
-            lastObsFriendFlying = flyingNow;
-            consecutiveAirborneHoverTicks = 0;
-            if (flightReady) {
-                changes.add(flyingNow ? "started_hover_flying" : "stopped_hover_flying");
-                lastFriendFlightEventMs = nowMs;
-            }
-        }
-        if (fallFlyingChanged) {
-            lastObsFriendFallFlying = fallFlying;
-            if (glideReady) {
-                changes.add(fallFlying ? "started_gliding" : "stopped_gliding");
-                lastFriendGlideEventMs = nowMs;
-            }
-        }
-        if (vehicleChanged) {
-            lastObsFriendPassenger = passenger;
-            lastObsFriendVehicle = vehicle;
-            if (vehicleReady) {
-                changes.add(passenger ? ("mounted:" + vehicle) : "dismounted");
-                lastFriendVehicleEventMs = nowMs;
-            }
-        }
-        lastObsFriendAlive = alive;
-        if (changes.isEmpty()) {
-            return;
-        }
-
-        double heightAboveGround = WorldSnapshotService.computeHeightAboveGround(bot.serverLevel(), human, 16);
-        JsonObject evData = new JsonObject();
-        evData.addProperty("friend_name", human.getGameProfile().getName());
-        evData.addProperty("same_dimension", true);
-        evData.addProperty("visible", true);
-        evData.addProperty("flying", lastObsFriendFlying);
-        evData.addProperty("fall_flying", lastObsFriendFallFlying);
-        evData.addProperty("on_ground", human.onGround());
-        evData.addProperty("height_above_ground", heightAboveGround);
-        evData.addProperty("alive", lastObsFriendAlive);
-        evData.addProperty("is_passenger", lastObsFriendPassenger);
-        if (!lastObsFriendVehicle.isEmpty()) {
-            evData.addProperty("vehicle_type", lastObsFriendVehicle);
-        }
-        evData.add("changes", changes);
-        eventBus.publish("friend_state_changed",
-                human.getGameProfile().getName() + " physical state changed: " + changes.toString(),
-                evData);
-    }
-
-    private void tickActionStallWatchdog(CompanionServerPlayer bot, long nowMs) {
-        if (bot == null || !config.isBrainEnabled()) {
-            actionStallTracker.reset();
-            return;
-        }
-        String branch = jsBrain != null ? jsBrain.getActiveBranchName() : "idle";
-        int qSize = jsBrain != null ? jsBrain.getTaskQueueSize() : 0;
-        boolean activeWork = qSize > 0
-                || (jsBrain != null ? (!jsBrain.isPassiveBranchActive() && !isPassiveBranch(branch)) : !isPassiveBranch(branch));
-        boolean sleeping = bot.isSleeping();
-        if (!activeWork || sleeping) {
-            actionStallTracker.reset();
-            return;
-        }
-        boolean hasWaiter = eventBus.hasActiveWaiter();
-        if (!hasWaiter && !actionStallTracker.hasBaseline()) {
-            return;
-        }
-
-        boolean containerOpen = bot.containerMenu != null && bot.containerMenu != bot.inventoryMenu;
-        String headTaskId = jsBrain != null ? jsBrain.getTaskQueueHeadId() : "";
-        String progressKey = (qSize > 0 && headTaskId != null && !headTaskId.isEmpty())
-                ? ("task:" + headTaskId)
-                : branch;
-        int customStallSec = jsBrain != null ? jsBrain.getTaskQueueHeadStallTimeoutSec() : 0;
-
-        long totalBroken = hardwareBridge != null ? hardwareBridge.getTotalBlocksBroken() : 0L;
-        long totalPlaced = hardwareBridge != null ? hardwareBridge.getTotalBlocksPlaced() : 0L;
-        float miningProgress = hardwareBridge != null ? hardwareBridge.getServerMiningProgress() : 0.0f;
-        int miningPct = Math.round(miningProgress * 100.0f);
-        boolean usingItem = bot.isUsingItem();
-        int usingTicks = usingItem ? Math.min(200, bot.getTicksUsingItem()) : 0;
-        int xpTotal = bot.totalExperience;
-        long invHash = computeInventoryFingerprint(bot, containerOpen);
-
-        long stalledSec = actionStallTracker.sample(
-                nowMs, hasWaiter, true, false, containerOpen, progressKey, customStallSec,
-                bot.getX(), bot.getY(), bot.getZ(),
-                totalBroken, totalPlaced, invHash,
-                miningPct, usingTicks, xpTotal
-        );
-        if (stalledSec <= 0L) return;
-
-        JsonObject d = new JsonObject();
-        d.addProperty("active_branch", branch);
-        d.addProperty("task_queue_size", qSize);
-        d.addProperty("no_progress_sec", stalledSec);
-        JsonArray pos = new JsonArray();
-        pos.add(Math.round(bot.getX() * 10.0) / 10.0);
-        pos.add(Math.round(bot.getY() * 10.0) / 10.0);
-        pos.add(Math.round(bot.getZ() * 10.0) / 10.0);
-        d.add("pos", pos);
-        var mainStack = bot.getMainHandItem();
-        String mainId = mainStack.isEmpty() ? "empty" : BuiltInRegistries.ITEM.getKey(mainStack.getItem()).toString();
-        d.addProperty("main_hand", mainId);
-        d.addProperty("mining_progress", Math.round(miningProgress * 1000.0f) / 1000.0f);
-        d.addProperty("using_item", usingItem);
-        d.addProperty("container_open", containerOpen);
-        if (containerOpen) {
-            d.addProperty("open_container", bot.containerMenu.getClass().getSimpleName());
-            d.addProperty("hint", "If waiting on a slow container/machine, pass params.stallTimeoutSec (5-300).");
-        }
-        d.addProperty("in_water", bot.isInWater());
-        d.addProperty("on_ground", bot.onGround());
-        eventBus.publish("action_stalled",
-                "No physical progress for " + stalledSec + "s during '" + branch + "'",
-                d);
-    }
-
-    private static long computeInventoryFingerprint(CompanionServerPlayer bot, boolean containerOpen) {
-        var inv = bot.getInventory();
-        long h = 1125899906842597L;
-        for (int i = 0; i < inv.items.size(); i++) {
-            var s = inv.items.get(i);
-            if (!s.isEmpty()) {
-                h = 31L * h + i;
-                h = 31L * h + BuiltInRegistries.ITEM.getId(s.getItem());
-                h = 31L * h + s.getCount();
-                h = 31L * h + s.getDamageValue();
-                h = 31L * h + s.getComponentsPatch().hashCode();
-            }
-        }
-        for (int i = 0; i < inv.offhand.size(); i++) {
-            var s = inv.offhand.get(i);
-            if (!s.isEmpty()) {
-                h = 31L * h + (100 + i);
-                h = 31L * h + BuiltInRegistries.ITEM.getId(s.getItem());
-                h = 31L * h + s.getCount();
-                h = 31L * h + s.getDamageValue();
-                h = 31L * h + s.getComponentsPatch().hashCode();
-            }
-        }
-        for (int i = 0; i < inv.armor.size(); i++) {
-            var s = inv.armor.get(i);
-            if (!s.isEmpty()) {
-                h = 31L * h + (200 + i);
-                h = 31L * h + BuiltInRegistries.ITEM.getId(s.getItem());
-                h = 31L * h + s.getCount();
-                h = 31L * h + s.getDamageValue();
-                h = 31L * h + s.getComponentsPatch().hashCode();
-            }
-        }
-        if (containerOpen && bot.containerMenu != null) {
-            var carried = bot.containerMenu.getCarried();
-            if (!carried.isEmpty()) {
-                h = 31L * h + 999;
-                h = 31L * h + BuiltInRegistries.ITEM.getId(carried.getItem());
-                h = 31L * h + carried.getCount();
-                h = 31L * h + carried.getDamageValue();
-                h = 31L * h + carried.getComponentsPatch().hashCode();
-            }
-            var slots = bot.containerMenu.slots;
-            int scanned = 0;
-            for (int i = 0; i < slots.size(); i++) {
-                var slot = slots.get(i);
-                if (slot.container == inv) continue;
-                var s = slot.getItem();
-                if (!s.isEmpty()) {
-                    h = 31L * h + (1000 + i);
-                    h = 31L * h + BuiltInRegistries.ITEM.getId(s.getItem());
-                    h = 31L * h + s.getCount();
-                    h = 31L * h + s.getDamageValue();
-                    h = 31L * h + s.getComponentsPatch().hashCode();
-                }
-                if (++scanned >= 128) break;
-            }
-        }
-        return h;
-    }
-
-    private void tickHostileNoticed(CompanionServerPlayer bot, long nowMs) {
-        if (bot == null || !eventBus.hasActiveWaiter()) return;
-        if ((nowMs - lastHostileCheckMs) < 1000L || (nowMs - lastHostileEventMs) < 20_000L) {
-            return;
-        }
-        lastHostileCheckMs = nowMs;
-        noticedHostilesExpiryMs.entrySet().removeIf(e -> e.getValue() <= nowMs);
-
-        ServerLevel level = bot.serverLevel();
-        var box = bot.getBoundingBox().inflate(16.0);
-        List<Mob> mobs = new ArrayList<>(level.getEntitiesOfClass(Mob.class, box,
-                m -> m.isAlive() && !m.isInvisibleTo(bot)
-                        && (m.getTarget() == bot || (m instanceof Enemy && !(m instanceof NeutralMob nm && nm.getTarget() == null)))));
-        mobs.sort(Comparator.comparingDouble(bot::distanceToSqr));
-        int checked = 0;
-        for (Mob mob : mobs) {
-            if (++checked > 8) break;
-            if (noticedHostilesExpiryMs.containsKey(mob.getId())) continue;
-            if (!WorldSnapshotService.hasVisualEntityLos(level, bot, mob)) continue;
-
-            while (noticedHostilesExpiryMs.size() >= 64) {
-                var it = noticedHostilesExpiryMs.keySet().iterator();
-                if (!it.hasNext()) break;
-                it.next();
-                it.remove();
-            }
-            noticedHostilesExpiryMs.put(mob.getId(), nowMs + 60_000L);
-            lastHostileEventMs = nowMs;
-
-            String mobType = BuiltInRegistries.ENTITY_TYPE.getKey(mob.getType()).toString();
-            double dist = Math.round(bot.distanceTo(mob) * 10.0) / 10.0;
-            String bearing = WorldSnapshotService.computeBearing(bot, mob.position());
-            JsonObject evData = new JsonObject();
-            evData.addProperty("entity_id", mob.getId());
-            evData.addProperty("type", mobType);
-            evData.addProperty("distance", dist);
-            evData.addProperty("bearing", bearing);
-            evData.addProperty("targeting_self", mob.getTarget() == bot);
-            eventBus.publish("hostile_noticed",
-                    "Noticed hostile " + mobType + " (" + bearing + ", " + dist + "m)",
-                    evData);
-            break;
-        }
-    }
-
-    private void tickNovelBlockSeen(CompanionServerPlayer bot, long nowMs) {
-        if (bot == null) return;
-        boolean baseline = novelBlockBaselineRemaining > 0;
-        if (!baseline && !eventBus.hasActiveWaiter()) {
-            return;
-        }
-        long phaseShiftMs = Math.abs(key.hashCode() % 60) * 50L;
-        if ((nowMs - lastNovelScanMs) < (baseline ? 1000L : (3000L + (phaseShiftMs % 1000L)))) {
-            return;
-        }
-        double bx = bot.getX();
-        double by = bot.getY();
-        double bz = bot.getZ();
-        float byaw = bot.getYRot();
-        if (!baseline && novelHasLastPos) {
-            double moveSq = (bx - novelLastX) * (bx - novelLastX) + (by - novelLastY) * (by - novelLastY) + (bz - novelLastZ) * (bz - novelLastZ);
-            float dyaw = Math.abs((((byaw - novelLastYaw) % 360.0f) + 540.0f) % 360.0f - 180.0f);
-            if (moveSq < 4.0 && dyaw < 30.0f) {
-                return;
-            }
-        }
-        lastNovelScanMs = nowMs;
-        novelHasLastPos = true;
-        novelLastX = bx;
-        novelLastY = by;
-        novelLastZ = bz;
-        novelLastYaw = byaw;
-
-        ServerLevel level = bot.serverLevel();
-        long deadlineNs = System.nanoTime() + 500_000L;
-        List<JsonObject> newlySeen = new ArrayList<>(5);
-
-        int bcx = bot.blockPosition().getX() >> 4;
-        int bcz = bot.blockPosition().getZ() >> 4;
-        outer:
-        for (int dx = -1; dx <= 1; dx++) {
-            for (int dz = -1; dz <= 1; dz++) {
-                if (System.nanoTime() > deadlineNs) break outer;
-                if (!level.hasChunk(bcx + dx, bcz + dz)) continue;
-                LevelChunk chunk = level.getChunk(bcx + dx, bcz + dz);
-                for (BlockEntity be : chunk.getBlockEntities().values()) {
-                    if (System.nanoTime() > deadlineNs) break outer;
-                    BlockPos pos = be.getBlockPos();
-                    if (pos.distSqr(bot.blockPosition()) > 144.0) continue;
-                    if (!WorldSnapshotService.hasVisualBlockLos(level, bot, pos)) continue;
-                    String blockId = BuiltInRegistries.BLOCK.getKey(be.getBlockState().getBlock()).toString();
-                    if (agentState.markSeenBlockIdIfNew(blockId, 512) && !baseline && newlySeen.size() < 5) {
-                        JsonObject bObj = new JsonObject();
-                        bObj.addProperty("id", blockId);
-                        bObj.addProperty("x", pos.getX());
-                        bObj.addProperty("y", pos.getY());
-                        bObj.addProperty("z", pos.getZ());
-                        bObj.addProperty("has_block_entity", true);
-                        newlySeen.add(bObj);
-                    }
-                }
-            }
-        }
-
-        if (System.nanoTime() <= deadlineNs) {
-            Vec3 eye = bot.getEyePosition();
-            Vec3 end = eye.add(bot.getViewVector(1.0f).scale(12.0));
-            BlockHitResult lookHit = level.clip(new ClipContext(eye, end, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, bot));
-            if (lookHit.getType() == HitResult.Type.BLOCK && level.isLoaded(lookHit.getBlockPos())) {
-                BlockPos pos = lookHit.getBlockPos();
-                if (!WorldSnapshotService.hasOpaqueLavaBetween(level, bot, eye, lookHit.getLocation(), pos, 32)
-                        && WorldSnapshotService.hasVisualBlockLos(level, bot, pos, 32)) {
-                    var st = level.getBlockState(pos);
-                    String blockId = BuiltInRegistries.BLOCK.getKey(st.getBlock()).toString();
-                    if (agentState.markSeenBlockIdIfNew(blockId, 512) && !baseline && newlySeen.size() < 5) {
-                        JsonObject bObj = new JsonObject();
-                        bObj.addProperty("id", blockId);
-                        bObj.addProperty("x", pos.getX());
-                        bObj.addProperty("y", pos.getY());
-                        bObj.addProperty("z", pos.getZ());
-                        bObj.addProperty("has_block_entity", st.hasBlockEntity());
-                        newlySeen.add(bObj);
-                    }
-                }
-            }
-        }
-
-        if (baseline) {
-            novelBlockBaselineRemaining--;
-            return;
-        }
-        if (!newlySeen.isEmpty() && (nowMs - lastNovelBlockEventMs) >= 45_000L) {
-            lastNovelBlockEventMs = nowMs;
-            JsonArray arr = new JsonArray();
-            List<String> ids = new ArrayList<>();
-            for (JsonObject o : newlySeen) {
-                arr.add(o);
-                ids.add(o.get("id").getAsString());
-            }
-            JsonObject evData = new JsonObject();
-            evData.add("blocks", arr);
-            eventBus.publish("novel_block_seen",
-                    "Spotted unfamiliar block(s): " + String.join(", ", ids),
-                    evData);
-        }
-    }
-
     private void tickOverheadDisplay(boolean isSpeakingNow) {
         if (!hasLivingCompanion() || !config.isShowOverheadStatus()) {
             discardOverheadDisplay();
@@ -1786,7 +1334,7 @@ public final class CompanionInstance {
         return o;
     }
 
-    private static boolean isPassiveBranch(String branch) {
+    static boolean isPassiveBranch(String branch) {
         String b = branch.trim().toLowerCase(Locale.ROOT);
         return b.isEmpty() || "idle".equals(b) || "paused".equals(b)
                 || "kernel/idle".equals(b) || b.endsWith("/idle")

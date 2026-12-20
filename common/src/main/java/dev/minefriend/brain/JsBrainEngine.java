@@ -79,6 +79,7 @@ public final class JsBrainEngine {
         final Scriptable contextModObj;
         final Map<String, Object> moduleCache;
         final Set<String> loadedModules;
+        final Map<String, Set<String>> reverseDeps;
         final Set<String> pendingInvalidations = ConcurrentHashMap.newKeySet();
         final String compileError;
         final String cognitionCompileError;
@@ -98,6 +99,7 @@ public final class JsBrainEngine {
                 Scriptable contextModObj,
                 Map<String, Object> moduleCache,
                 Set<String> loadedModules,
+                Map<String, Set<String>> reverseDeps,
                 String compileError,
                 String cognitionCompileError
         ) {
@@ -108,12 +110,12 @@ public final class JsBrainEngine {
             this.contextModObj = contextModObj;
             this.moduleCache = moduleCache;
             this.loadedModules = loadedModules;
+            this.reverseDeps = reverseDeps != null ? reverseDeps : new ConcurrentHashMap<>();
             this.compileError = compileError;
             this.cognitionCompileError = cognitionCompileError;
         }
     }
 
-    private record SkillCatalogSnapshot(JsonArray catalog, Set<String> availableSkillIds, long revision, long dirStamp, long atMs) {}
 
     private final MineFriendConfig config;
     private final EventBusQueue eventBus;
@@ -126,6 +128,7 @@ public final class JsBrainEngine {
     });
     private final AtomicBoolean asyncReloadCheckRunning = new AtomicBoolean(false);
     private final ThreadLocal<Set<String>> activeLoadingStack = new ThreadLocal<>();
+    private final ThreadLocal<ArrayDeque<String>> activeModuleCallerStack = new ThreadLocal<>();
 
     private volatile CompiledRuntime activeRuntime;
     private final Map<String, Long> moduleMtimes = new ConcurrentHashMap<>();
@@ -157,10 +160,7 @@ public final class JsBrainEngine {
     private volatile double lastTickMs = 0.0;
     private final AtomicInteger consecutiveTruncatedTimeouts = new AtomicInteger(0);
 
-    private final AtomicLong skillCatalogRevision = new AtomicLong(1L);
-    private final Object catalogLock = new Object();
-    private volatile SkillCatalogSnapshot cachedSkillSnapshot = null;
-    private final AtomicBoolean skillCatalogRefreshing = new AtomicBoolean(false);
+    private final JsSkillCatalogService skillCatalogService;
 
     static boolean isAllowedSandboxClass(String rawName) {
         return JsSandboxRuntime.isAllowedSandboxClass(rawName);
@@ -175,7 +175,7 @@ public final class JsBrainEngine {
     }
 
     public void invalidateSkillCatalogCache() {
-        this.skillCatalogRevision.incrementAndGet();
+        this.skillCatalogService.invalidate();
     }
 
     public JsBrainEngine(MineFriendConfig config, EventBusQueue eventBus) {
@@ -200,8 +200,15 @@ public final class JsBrainEngine {
                     : "behaviors/universal_agent";
             config.setActiveBehavior(this.activeBehaviorName);
         }
+        this.skillCatalogService = new JsSkillCatalogService(
+                workspaceDir,
+                reloadExecutor,
+                DEFAULT_BEHAVIOR_NAMES,
+                List.of(SCRIPT_FOLDERS)
+        );
         loadAndSanitizePersistedParamsOnStartup();
         rebuildRuntime();
+        this.skillCatalogService.prewarmAsync();
     }
 
     private static Path resolveExternalPacksRoot(Path ws) {
@@ -822,6 +829,14 @@ public final class JsBrainEngine {
         return "";
     }
 
+    public void onPause() {
+        taskQueue.onPause();
+    }
+
+    public void onResume() {
+        taskQueue.onResume();
+    }
+
     public JsonObject setPaused(boolean paused) {
         config.setBrainEnabled(!paused);
         JsonObject res = new JsonObject();
@@ -1011,15 +1026,37 @@ public final class JsBrainEngine {
             }
 
             if (rt.loadedModules.contains(id)) {
-                rt.pendingInvalidations.add(id);
+                Set<String> toInvalidate = collectTransitiveDependents(rt, id);
+                boolean depNeedsFullRebuild = false;
+                for (String dep : toInvalidate) {
+                    if (dep.equals(this.activeBehaviorName) || "cognition/pipeline".equals(dep)) {
+                        depNeedsFullRebuild = true;
+                        break;
+                    }
+                }
+                if (depNeedsFullRebuild) {
+                    JsonObject res = rebuildRuntimeLocked();
+                    res.addProperty("hot_reload_mode", "full_rebuild");
+                    res.addProperty("reloaded_module", id);
+                    return res;
+                }
+                rt.pendingInvalidations.addAll(toInvalidate);
                 resetCircuitBreaker();
-                if (id.startsWith("cognition/")) {
-                    rt.cognitionWarmedUp = false;
-                    this.lastCognitionRuntimeError = null;
+                for (String dep : toInvalidate) {
+                    if (dep.startsWith("cognition/")) {
+                        rt.cognitionWarmedUp = false;
+                        this.lastCognitionRuntimeError = null;
+                        break;
+                    }
                 }
                 JsonObject res = getStatusJson();
                 res.addProperty("hot_reload_mode", "selective_module_reload");
                 res.addProperty("reloaded_module", id);
+                if (toInvalidate.size() > 1) {
+                    JsonArray invArr = new JsonArray();
+                    for (String dep : toInvalidate) invArr.add(dep);
+                    res.add("invalidated_modules", invArr);
+                }
                 return res;
             }
 
@@ -1048,7 +1085,26 @@ public final class JsBrainEngine {
         }
     }
 
-    private void bindHostFunctions(Scriptable scopeRef, Map<String, Object> moduleCache, Set<String> loadedModules, boolean readOnly) {
+    private static Set<String> collectTransitiveDependents(CompiledRuntime rt, String rootId) {
+        Set<String> visited = new java.util.LinkedHashSet<>();
+        ArrayDeque<String> bfs = new ArrayDeque<>();
+        visited.add(rootId);
+        bfs.addLast(rootId);
+        while (!bfs.isEmpty()) {
+            String cur = bfs.pollFirst();
+            Set<String> callers = rt.reverseDeps.get(cur);
+            if (callers == null || callers.isEmpty()) continue;
+            for (String caller : callers) {
+                if (visited.add(caller)) {
+                    bfs.addLast(caller);
+                }
+            }
+        }
+        return visited;
+    }
+
+    private void bindHostFunctions(Scriptable scopeRef, Map<String, Object> moduleCache, Set<String> loadedModules,
+                                   Map<String, Set<String>> reverseDeps, boolean readOnly) {
         ScriptableObject.putProperty(scopeRef, "require", new BaseFunction() {
             @Override
             public Object call(Context innerCx, Scriptable scope, Scriptable thisObj, Object[] args) {
@@ -1062,7 +1118,7 @@ public final class JsBrainEngine {
                     activeLoadingStack.set(stack);
                 }
                 try {
-                    return loadModule(innerCx, scopeRef, moduleCache, loadedModules, stack, Context.toString(args[0]));
+                    return loadModule(innerCx, scopeRef, moduleCache, loadedModules, reverseDeps, stack, Context.toString(args[0]));
                 } finally {
                     if (owner) activeLoadingStack.remove();
                 }
@@ -1180,6 +1236,7 @@ public final class JsBrainEngine {
 
         Map<String, Object> localModuleCache = new ConcurrentHashMap<>();
         Set<String> loadedModules = ConcurrentHashMap.newKeySet();
+        Map<String, Set<String>> reverseDeps = new ConcurrentHashMap<>();
         Set<String> loadingStack = new HashSet<>();
         Scriptable newScope = null;
         Object newRootNode = null;
@@ -1194,9 +1251,9 @@ public final class JsBrainEngine {
             JsSandboxRuntime.installMemoryGuards(cx, newScope);
             final Scriptable scopeRef = newScope;
 
-            bindHostFunctions(scopeRef, localModuleCache, loadedModules, false);
+            bindHostFunctions(scopeRef, localModuleCache, loadedModules, reverseDeps, false);
 
-            Object ctxMod = loadModule(cx, scopeRef, localModuleCache, loadedModules, loadingStack, "core/context");
+            Object ctxMod = loadModule(cx, scopeRef, localModuleCache, loadedModules, reverseDeps, loadingStack, "core/context");
             if (ctxMod instanceof Scriptable sc) {
                 Object wrapProp = ScriptableObject.getProperty(sc, "wrap");
                 if (wrapProp instanceof Function wf) {
@@ -1209,11 +1266,11 @@ public final class JsBrainEngine {
                 if (targetInline != null && !targetInline.isBlank()) {
                     newRootNode = evaluateCommonJsModule(cx, scopeRef, "inline_custom_tree.js", targetInline);
                 } else {
-                    newRootNode = loadModule(cx, scopeRef, localModuleCache, loadedModules, loadingStack, targetBehavior);
+                    newRootNode = loadModule(cx, scopeRef, localModuleCache, loadedModules, reverseDeps, loadingStack, targetBehavior);
                     if ("behaviors/kernel".equals(targetBehavior)
                             && Files.exists(workspaceDir.resolve("behaviors/body_reflexes.js"))) {
                         try {
-                            loadModule(cx, scopeRef, localModuleCache, loadedModules, loadingStack, "behaviors/body_reflexes");
+                            loadModule(cx, scopeRef, localModuleCache, loadedModules, reverseDeps, loadingStack, "behaviors/body_reflexes");
                         } catch (Throwable ignored) {
                         }
                     }
@@ -1225,7 +1282,7 @@ public final class JsBrainEngine {
 
             if (Files.exists(workspaceDir.resolve("cognition/pipeline.js"))) {
                 try {
-                    newCognitionNode = loadModule(cx, scopeRef, localModuleCache, loadedModules, loadingStack, "cognition/pipeline");
+                    newCognitionNode = loadModule(cx, scopeRef, localModuleCache, loadedModules, reverseDeps, loadingStack, "cognition/pipeline");
                 } catch (Throwable ce) {
                     newCogCompileError = ce.getMessage() != null ? ce.getMessage() : ce.toString();
                     Constants.LOG.warn("Failed compiling cognition/pipeline.js: {}", newCogCompileError);
@@ -1248,7 +1305,7 @@ public final class JsBrainEngine {
 
         this.activeRuntime = new CompiledRuntime(
                 newScope, newRootNode, newCognitionNode, newWrapFn, newContextMod,
-                localModuleCache, loadedModules, newCompileError, newCogCompileError
+                localModuleCache, loadedModules, reverseDeps, newCompileError, newCogCompileError
         );
         this.moduleMtimes.clear();
         this.moduleMtimes.putAll(scannedMtimes);
@@ -1299,88 +1356,13 @@ public final class JsBrainEngine {
     }
 
     public JsonArray buildLearnedSkillsCatalogJson() {
-        return getOrBuildSkillCatalogSnapshot().catalog().deepCopy();
+        return skillCatalogService.buildSkillCatalogJson();
     }
 
     public Set<String> getAvailableSkillIdsSnapshot() {
-        SkillCatalogSnapshot snap = cachedSkillSnapshot;
-        if (snap != null) {
-            long now = System.currentTimeMillis();
-            if ((now - snap.atMs()) >= 5_000L && skillCatalogRefreshing.compareAndSet(false, true)) {
-                reloadExecutor.execute(() -> {
-                    try {
-                        getOrBuildSkillCatalogSnapshot();
-                    } catch (Throwable ignored) {
-                    } finally {
-                        skillCatalogRefreshing.set(false);
-                    }
-                });
-            }
-            return snap.availableSkillIds();
-        }
-        return getOrBuildSkillCatalogSnapshot().availableSkillIds();
+        return skillCatalogService.getAvailableSkillIdsSnapshot();
     }
 
-    private SkillCatalogSnapshot getOrBuildSkillCatalogSnapshot() {
-        long now = System.currentTimeMillis();
-        long rev = skillCatalogRevision.get();
-        long dirStamp = computeSkillFoldersStamp();
-        SkillCatalogSnapshot snap = cachedSkillSnapshot;
-        if (snap != null
-                && rev == snap.revision()
-                && dirStamp == snap.dirStamp()
-                && (now - snap.atMs()) < 5_000L) {
-            return snap;
-        }
-        synchronized (catalogLock) {
-            now = System.currentTimeMillis();
-            rev = skillCatalogRevision.get();
-            dirStamp = computeSkillFoldersStamp();
-            snap = cachedSkillSnapshot;
-            if (snap != null
-                    && rev == snap.revision()
-                    && dirStamp == snap.dirStamp()
-                    && (now - snap.atMs()) < 5_000L) {
-                return snap;
-            }
-            JsonArray catalog = new JsonArray();
-            appendSkillEntries(catalog, "skills", true, Set.of());
-            appendSkillEntries(catalog, "behaviors", false, Set.of("common_survival"));
-            appendSkillEntries(catalog, "mechanics", false, Set.of("blackboard", "idle_companion"));
-
-            Set<String> skillIds = new HashSet<>();
-            for (String folder : ALL_SKILL_ID_FOLDERS) {
-                Path dir = workspaceDir.resolve(folder);
-                if (!Files.isDirectory(dir)) continue;
-                try (Stream<Path> s = Files.list(dir)) {
-                    for (Path p : s.filter(f -> f.getFileName().toString().endsWith(".js")).toList()) {
-                        String fname = p.getFileName().toString();
-                        skillIds.add(folder + "/" + fname.substring(0, fname.length() - 3));
-                    }
-                } catch (IOException ignored) {
-                }
-            }
-            SkillCatalogSnapshot rebuilt = new SkillCatalogSnapshot(catalog, Set.copyOf(skillIds), rev, dirStamp, now);
-            cachedSkillSnapshot = rebuilt;
-            return rebuilt;
-        }
-    }
-
-    private long computeSkillFoldersStamp() {
-        long stamp = 17L;
-        for (String folder : ALL_SKILL_ID_FOLDERS) {
-            Path dir = workspaceDir.resolve(folder);
-            long mtime = 0L;
-            if (Files.isDirectory(dir)) {
-                try {
-                    mtime = Files.getLastModifiedTime(dir).toMillis();
-                } catch (IOException ignored) {
-                }
-            }
-            stamp = stamp * 31L + mtime;
-        }
-        return stamp;
-    }
 
     public JsonArray buildQueriesCatalogJson() {
         JsonArray catalog = new JsonArray();
@@ -1614,84 +1596,21 @@ public final class JsBrainEngine {
         }
     }
 
-    private void appendSkillEntries(JsonArray out, String folder, boolean forceLearned, Set<String> skipNames) {
-        Path dir = workspaceDir.resolve(folder);
-        if (!Files.isDirectory(dir)) return;
-        try (Stream<Path> s = Files.list(dir)) {
-            for (Path p : s.filter(f -> f.getFileName().toString().endsWith(".js")).sorted().toList()) {
-                String fname = p.getFileName().toString();
-                String baseName = fname.substring(0, fname.length() - 3);
-                if (skipNames.contains(baseName)) continue;
-
-                boolean isCoreKernel = "behaviors".equals(folder) && ("kernel".equals(baseName) || "body_reflexes".equals(baseName));
-                boolean isVanillaDefault = "behaviors".equals(folder)
-                        && DefaultBrainLibrary.hasInstalledPack(workspaceDir, SkillPackService.PACK_VANILLA_SURVIVAL)
-                        && DEFAULT_BEHAVIOR_NAMES.contains(baseName);
-                boolean learned = forceLearned || ("behaviors".equals(folder) && !isCoreKernel && !isVanillaDefault);
-                String summary = "";
-                String provides = "";
-                String paramsHint = "";
-                String limits = "";
-
-                try (var reader = Files.newBufferedReader(p, StandardCharsets.UTF_8)) {
-                    for (int lineNo = 0; lineNo < 16; lineNo++) {
-                        String line = reader.readLine();
-                        if (line == null) break;
-                        String trimmed = line.trim();
-                        if (trimmed.startsWith("//")) {
-                            String body = trimmed.substring(2).trim();
-                            if (body.startsWith("@skill:")) {
-                                summary = body.substring(7).trim();
-                            } else if (body.startsWith("@provides:")) {
-                                provides = body.substring(10).trim();
-                            } else if (body.startsWith("@params:")) {
-                                paramsHint = body.substring(8).trim();
-                            } else if (body.startsWith("@limits:")) {
-                                limits = body.substring(8).trim();
-                            }
-                        } else if (!trimmed.isEmpty() && !trimmed.startsWith("/*") && !trimmed.startsWith("*")) {
-                            break;
-                        }
-                    }
-                } catch (IOException ignored) {
-                }
-
-                if ("behaviors".equals(folder) && !learned && summary.isEmpty()) {
-                    continue;
-                }
-
-                JsonObject entry = new JsonObject();
-                entry.addProperty("module", folder + "/" + baseName);
-                if (learned) entry.addProperty("learned", true);
-                if (!summary.isEmpty()) entry.addProperty("summary", summary);
-                if (!provides.isEmpty()) entry.addProperty("provides", provides);
-                if (!paramsHint.isEmpty()) entry.addProperty("params", paramsHint);
-                if (!limits.isEmpty()) entry.addProperty("limits", limits);
-                out.add(entry);
-            }
-        } catch (IOException ignored) {
-        }
-    }
 
     private JsonArray listJsModules(String subFolder) {
-        JsonArray arr = new JsonArray();
-        Path dir = workspaceDir.resolve(subFolder);
-        if (!Files.isDirectory(dir)) return arr;
-        try (Stream<Path> s = Files.list(dir)) {
-            s.filter(p -> p.getFileName().toString().endsWith(".js"))
-                    .sorted()
-                    .forEach(p -> {
-                        String name = p.getFileName().toString();
-                        arr.add(subFolder + "/" + name.substring(0, name.length() - 3));
-                    });
-        } catch (IOException ignored) {
-        }
-        return arr;
+        return skillCatalogService.listJsModules(subFolder);
     }
 
     private Object loadModule(Context cx, Scriptable scope, Map<String, Object> moduleCache,
-                              Set<String> loadedModules, Set<String> loadingStack, String rawId) {
+                              Set<String> loadedModules, Map<String, Set<String>> reverseDeps,
+                              Set<String> loadingStack, String rawId) {
         String id = normalizeModuleId(rawId);
+        ArrayDeque<String> callerStack = activeModuleCallerStack.get();
+        String caller = (callerStack != null && !callerStack.isEmpty()) ? callerStack.peekLast() : null;
+        if (caller != null && !caller.equals(id) && reverseDeps != null
+                && !"core/bt".equals(id) && !"core/context".equals(id)) {
+            reverseDeps.computeIfAbsent(id, k -> ConcurrentHashMap.newKeySet()).add(caller);
+        }
         if (moduleCache.containsKey(id)) {
             if (loadedModules != null && !"core/bt".equals(id) && !"core/context".equals(id)) {
                 loadedModules.add(id);
@@ -1701,6 +1620,14 @@ public final class JsBrainEngine {
         if (!loadingStack.add(id)) {
             throw Context.reportRuntimeError("Circular require() detected: " + id);
         }
+        boolean pushedCaller = false;
+        boolean ownerStack = (callerStack == null);
+        if (ownerStack) {
+            callerStack = new ArrayDeque<>();
+            activeModuleCallerStack.set(callerStack);
+        }
+        callerStack.addLast(id);
+        pushedCaller = true;
         try {
             if ("core/bt".equals(id)) {
                 Object core = evaluateCommonJsModule(cx, scope, "core/bt.js", JsCoreShims.CORE_BT_JS);
@@ -1732,6 +1659,12 @@ public final class JsBrainEngine {
             }
             return exported;
         } finally {
+            if (pushedCaller) {
+                callerStack.pollLast();
+            }
+            if (ownerStack) {
+                activeModuleCallerStack.remove();
+            }
             loadingStack.remove(id);
         }
     }
@@ -1777,23 +1710,6 @@ public final class JsBrainEngine {
     }
 
     private Map<String, Long> scanAllModuleMtimes() {
-        Map<String, Long> mtimes = new HashMap<>();
-        Path normalizedRoot = workspaceDir.normalize();
-        for (String sub : SCRIPT_FOLDERS) {
-            Path dir = normalizedRoot.resolve(sub);
-            if (!Files.isDirectory(dir)) continue;
-            try (Stream<Path> s = Files.walk(dir)) {
-                for (Path p : s.toList()) {
-                    if (Files.isRegularFile(p) && p.getFileName().toString().endsWith(".js")) {
-                        String rel = normalizedRoot.relativize(p).toString().replace('\\', '/');
-                        if (rel.endsWith(".js")) {
-                            mtimes.put(rel.substring(0, rel.length() - 3), Files.getLastModifiedTime(p).toMillis());
-                        }
-                    }
-                }
-            } catch (IOException ignored) {
-            }
-        }
-        return mtimes;
+        return skillCatalogService.scanAllModuleMtimes();
     }
 }
