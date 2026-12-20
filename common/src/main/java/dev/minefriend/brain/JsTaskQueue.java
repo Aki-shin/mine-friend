@@ -34,11 +34,17 @@ final class JsTaskQueue {
     private volatile long pausedAtMs = 0L;
     private volatile int trackedHeadStallTimeoutSec = 0;
 
+    interface TaskOutcomeListener {
+        void onComplete(String module, double durationSec);
+        void onFail(String module, double durationSec, String reason);
+    }
+
     private final MineFriendConfig config;
     private final EventBusQueue eventBus;
     private final Supplier<AgentStateService> agentStateSupplier;
     private final Function<String, String> moduleNormalizer;
     private final Runnable onQueueResetRecovery;
+    private final TaskOutcomeListener outcomeListener;
 
     JsTaskQueue(
             MineFriendConfig config,
@@ -47,11 +53,23 @@ final class JsTaskQueue {
             Function<String, String> moduleNormalizer,
             Runnable onQueueResetRecovery
     ) {
+        this(config, eventBus, agentStateSupplier, moduleNormalizer, onQueueResetRecovery, null);
+    }
+
+    JsTaskQueue(
+            MineFriendConfig config,
+            EventBusQueue eventBus,
+            Supplier<AgentStateService> agentStateSupplier,
+            Function<String, String> moduleNormalizer,
+            Runnable onQueueResetRecovery,
+            TaskOutcomeListener outcomeListener
+    ) {
         this.config = config;
         this.eventBus = eventBus;
         this.agentStateSupplier = agentStateSupplier;
         this.moduleNormalizer = moduleNormalizer;
         this.onQueueResetRecovery = onQueueResetRecovery;
+        this.outcomeListener = outcomeListener;
     }
 
     record EnqueueOutcome(JsBrainEngine.QueuedTask task, JsBrainEngine.QueuedTask headAfter, boolean headChanged) {}
@@ -325,13 +343,20 @@ final class JsTaskQueue {
         JsBrainEngine.QueuedTask head;
         JsBrainEngine.QueuedTask nextHead;
         int remaining;
+        double durationSec;
         synchronized (queue) {
+            durationSec = Math.max(0.0, getTrackedHeadAgeSecOrZero());
             head = queue.pollFirst();
             nextHead = queue.peekFirst();
             remaining = queue.size();
             syncTrackedHeadLocked();
         }
         if (head == null) return false;
+        if (outcomeListener != null) {
+            try {
+                outcomeListener.onComplete(head.module(), durationSec);
+            } catch (Throwable ignored) {}
+        }
         eventBus.clearRepeatedActivity();
         JsonObject data = new JsonObject();
         data.addProperty("task_id", head.id());
@@ -376,7 +401,9 @@ final class JsTaskQueue {
         JsBrainEngine.QueuedTask head;
         JsBrainEngine.QueuedTask nextHead;
         int remaining;
+        double durationSec;
         synchronized (queue) {
+            durationSec = Math.max(0.0, getTrackedHeadAgeSecOrZero());
             head = queue.pollFirst();
             nextHead = queue.peekFirst();
             remaining = queue.size();
@@ -385,6 +412,11 @@ final class JsTaskQueue {
         if (head == null) return false;
         eventBus.clearRepeatedActivity();
         String cleanReason = (reason == null || reason.isBlank()) ? "failed" : reason;
+        if (outcomeListener != null) {
+            try {
+                outcomeListener.onFail(head.module(), durationSec, cleanReason);
+            } catch (Throwable ignored) {}
+        }
         JsonObject data = new JsonObject();
         data.addProperty("task_id", head.id());
         data.addProperty("module", head.module());

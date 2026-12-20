@@ -695,6 +695,31 @@ export interface BotContext {
     byType(recipeTypeFilter: string, query?: string, maxResults?: number): RecipeInfoView[];
     clearCache(): void;
   };
+  /** Read-only access to instance-shared `mod_knowledge.json` discoveries (blocks, items, machines, entities, caveats). */
+  readonly knowledge: {
+    get(id: string): {
+      id: string;
+      kind: string;
+      summary: string;
+      confidence: "verified" | "observed" | "hypothesis";
+      tags: string[];
+      caveats: string[];
+      facts: { [key: string]: any };
+      updated_by: string;
+      updated_at_ms: number;
+    } | null;
+    query(q: string, kindOrTagOrLimit?: string | number, limit?: number): Array<{
+      id: string;
+      kind: string;
+      summary: string;
+      confidence: "verified" | "observed" | "hypothesis";
+      tags: string[];
+      caveats: string[];
+      facts: { [key: string]: any };
+      updated_by: string;
+      updated_at_ms: number;
+    }>;
+  };
   listSkills(): string[];
   listQueries(): string[];
   listCognitionHooks(): string[];
@@ -883,6 +908,7 @@ export interface QueryContext {
     using(itemIdOrSubstr: string, maxResults?: number): RecipeInfoView[];
     byType(recipeTypeFilter: string, query?: string, maxResults?: number): RecipeInfoView[];
   };
+  readonly knowledge: BotContext["knowledge"];
   readonly map: WorldMapReadOnlyApi;
   readonly wm: BotContext["wm"];
   listSkills(): string[];

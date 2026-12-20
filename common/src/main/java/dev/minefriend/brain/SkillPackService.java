@@ -1,28 +1,37 @@
 package dev.minefriend.brain;
 
+import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import dev.minefriend.Constants;
+import dev.minefriend.memory.AgentStateService;
+import dev.minefriend.memory.AtomicFileStore;
+import dev.minefriend.memory.ModKnowledgeService;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 /**
- * Manages installable companion Skill Packs: bundled {@code vanilla-survival} plus optional user-dropped packs
- * under {@code <mine-friend>/skill_packs/<pack_id>/}, keeping the core {@code Tabula Rasa} profile completely clean.
+ * Manages installable and exportable companion Skill Packs: bundled {@code vanilla-survival} /
+ * {@code living-mind} plus external packs under {@code <mine-friend>/skill_packs/<pack_id>/},
+ * keeping the core {@code Tabula Rasa} profile completely clean.
  */
 public final class SkillPackService {
 
@@ -31,8 +40,38 @@ public final class SkillPackService {
     public static final String PROFILE_TABULA_RASA = "tabula_rasa";
 
     private static final List<String> BUNDLED_PACK_IDS = List.of(PACK_VANILLA_SURVIVAL, PACK_LIVING_MIND);
+    private static final Set<String> RESERVED_EXPORT_IDS = Set.of(
+            PACK_VANILLA_SURVIVAL, "vanilla_survival", "vanilla",
+            PACK_LIVING_MIND, "living_mind",
+            PROFILE_TABULA_RASA, "tabula-rasa"
+    );
+    private static final Set<String> CORE_KERNEL_FILES = Set.of(
+            "behaviors/kernel.js",
+            "behaviors/body_reflexes.js",
+            "cognition/pipeline.js"
+    );
     private static final Pattern SAFE_PACK_ID = Pattern.compile("^[a-z0-9][a-z0-9_-]{0,47}$");
-    private static final List<String> PACK_SUBDIRS = List.of("motor", "cognition", "mechanics", "skills", "queries", "behaviors");
+    private static final Pattern SAFE_PATH_SEGMENT = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$");
+    private static final Pattern REQUIRE_LITERAL = Pattern.compile("\\brequire\\s*\\(\\s*[\"']([^\"']+)[\"']\\s*\\)");
+    private static final List<String> PACK_SUBDIRS = List.of(
+            "motor", "cognition", "mechanics", "skills", "projects", "queries", "behaviors"
+    );
+    private static final int MAX_WALK_DEPTH = 4;
+    private static final int MAX_EXPORT_FILES = 64;
+    private static final int MAX_EXPORT_FILE_BYTES = 131_072;
+    private static final int MAX_EXPORT_TOTAL_BYTES = 2_097_152;
+    private static final int MAX_KNOWLEDGE_BUNDLE_BYTES = 262_144;
+    private static final Gson PRETTY_GSON = new GsonBuilder().setPrettyPrinting().create();
+
+    public record ExportOptions(
+            String description,
+            String version,
+            String kind,
+            List<String> modules,
+            boolean overwrite,
+            List<String> knowledgeKeys,
+            String knowledgeNamespace
+    ) {}
 
     private record PackSpec(
             String id,
@@ -46,14 +85,22 @@ public final class SkillPackService {
     ) {
         String readFile(String relPath) throws IOException {
             if (externalDir != null) {
+                Path realRoot = externalDir.toRealPath();
                 Path target = externalDir.resolve(relPath).normalize();
-                if (!target.startsWith(externalDir.normalize()) || !Files.isRegularFile(target)) {
-                    throw new IOException("Pack file not found: " + target);
+                if (!target.startsWith(externalDir.normalize())
+                        || Files.isSymbolicLink(target)
+                        || !Files.isRegularFile(target)) {
+                    throw new IOException("Pack file not found or disallowed: " + target);
                 }
-                return Files.readString(target, StandardCharsets.UTF_8);
+                Path realTarget = target.toRealPath();
+                if (!realTarget.startsWith(realRoot)) {
+                    throw new IOException("Pack file escapes pack directory: " + relPath);
+                }
+                return Files.readString(realTarget, StandardCharsets.UTF_8);
             }
             return DefaultBrainLibrary.readClasspathResource("/skill_packs/" + id + "/" + relPath);
         }
+
         String source() {
             return externalDir != null ? "external" : "bundled";
         }
@@ -84,9 +131,9 @@ public final class SkillPackService {
             }
         }
 
-        if (externalPacksRoot != null && Files.isDirectory(externalPacksRoot)) {
+        if (externalPacksRoot != null && Files.isDirectory(externalPacksRoot) && !Files.isSymbolicLink(externalPacksRoot)) {
             try (Stream<Path> dirs = Files.list(externalPacksRoot)) {
-                for (Path dir : dirs.filter(Files::isDirectory).sorted().toList()) {
+                for (Path dir : dirs.filter(d -> Files.isDirectory(d) && !Files.isSymbolicLink(d)).sorted().toList()) {
                     String folderId = dir.getFileName().toString().trim().toLowerCase(Locale.ROOT);
                     if (!isSafePackId(folderId) || seenIds.contains(folderId)) continue;
                     PackSpec ext = loadExternalPackSpec(folderId, dir);
@@ -107,6 +154,16 @@ public final class SkillPackService {
             String rawPackId,
             Path externalPacksRoot,
             boolean overwriteCustom
+    ) throws IOException {
+        return installPack(workspaceDir, rawPackId, externalPacksRoot, overwriteCustom, null);
+    }
+
+    public static JsonObject installPack(
+            Path workspaceDir,
+            String rawPackId,
+            Path externalPacksRoot,
+            boolean overwriteCustom,
+            ModKnowledgeService knowledgeOrNull
     ) throws IOException {
         String packId = normalizePackId(rawPackId);
         if (!isSafePackId(packId)) {
@@ -132,6 +189,10 @@ public final class SkillPackService {
         for (String relPath : spec.files()) {
             if (!isSafePackRelPath(relPath)) continue;
             String content = spec.readFile(relPath);
+            Path targetFile = workspaceDir.resolve(relPath).normalize();
+            if (targetFile.getParent() != null) {
+                Files.createDirectories(targetFile.getParent());
+            }
             DefaultBrainLibrary.FileSyncResult syncRes = DefaultBrainLibrary.applyManifestManagedFile(
                     workspaceDir, relPath, content, prev.fileHashes(), nextHashes, overwriteCustom);
             switch (syncRes) {
@@ -183,6 +244,25 @@ public final class SkillPackService {
         DefaultBrainLibrary.writeManifestState(
                 workspaceDir, DefaultBrainLibrary.MANIFEST_VERSION, installedPacks, cognitionHooks, nextHashes);
 
+        JsonObject knowledgeMerge = null;
+        if (spec.externalDir() != null && knowledgeOrNull != null) {
+            Path kFile = spec.externalDir().resolve("mod_knowledge.json").normalize();
+            if (kFile.startsWith(spec.externalDir().normalize())
+                    && !Files.isSymbolicLink(kFile)
+                    && Files.isRegularFile(kFile)
+                    && kFile.toRealPath().startsWith(spec.externalDir().toRealPath())
+                    && Files.size(kFile) <= MAX_KNOWLEDGE_BUNDLE_BYTES) {
+                try {
+                    JsonElement parsed = JsonParser.parseString(Files.readString(kFile, StandardCharsets.UTF_8));
+                    if (parsed != null && parsed.isJsonObject()) {
+                        knowledgeMerge = knowledgeOrNull.mergeImported(parsed.getAsJsonObject(), false);
+                    }
+                } catch (Exception e) {
+                    Constants.LOG.warn("Failed merging mod_knowledge.json from pack '{}': {}", spec.id(), e.getMessage());
+                }
+            }
+        }
+
         JsonArray hooksArr = new JsonArray();
         for (String h : cognitionHooks) hooksArr.add(h);
 
@@ -198,6 +278,299 @@ public final class SkillPackService {
         res.addProperty("skipped_custom", skippedCustomCount);
         res.addProperty("default_behavior", spec.defaultBehavior());
         res.add("cognition_hooks", hooksArr);
+        if (knowledgeMerge != null) {
+            res.add("mod_knowledge", knowledgeMerge);
+        }
+        return res;
+    }
+
+    public static JsonObject exportPack(
+            Path workspaceDir,
+            String rawPackId,
+            Path externalPacksRoot,
+            ExportOptions opts,
+            Function<Map.Entry<String, String>, String> jsValidator,
+            AgentStateService agentStateOrNull,
+            ModKnowledgeService knowledgeOrNull
+    ) throws IOException {
+        String packId = normalizePackId(rawPackId);
+        if (!isSafePackId(packId)) {
+            throw new IllegalArgumentException("Invalid export pack id '" + rawPackId + "'. Expected [a-z0-9][a-z0-9_-]{0,47}.");
+        }
+        if (RESERVED_EXPORT_IDS.contains(packId)) {
+            throw new IllegalArgumentException("Cannot export over reserved/bundled pack id '" + packId + "'.");
+        }
+        if (externalPacksRoot == null) {
+            throw new IllegalArgumentException("External skill packs root is unavailable.");
+        }
+        if (Files.isSymbolicLink(externalPacksRoot)) {
+            throw new SecurityException("External skill packs root cannot be a symlink.");
+        }
+        Files.createDirectories(externalPacksRoot);
+        Path packsRootReal = externalPacksRoot.toRealPath();
+        Path packDir = externalPacksRoot.resolve(packId).normalize();
+        if (!packDir.startsWith(externalPacksRoot.normalize())) {
+            throw new SecurityException("Export pack path escapes skill_packs directory.");
+        }
+        if (Files.isSymbolicLink(packDir)) {
+            throw new SecurityException("Export target pack directory cannot be a symlink.");
+        }
+        boolean existed = Files.exists(packDir);
+        if (existed && (opts == null || !opts.overwrite())) {
+            throw new IllegalArgumentException("Skill pack '" + packId + "' already exists. Pass overwrite=true to replace it.");
+        }
+
+        if (workspaceDir == null || !Files.isDirectory(workspaceDir) || Files.isSymbolicLink(workspaceDir)) {
+            throw new IllegalArgumentException("Workspace directory is invalid or a symlink.");
+        }
+        Path wsReal = workspaceDir.toRealPath();
+
+        DefaultBrainLibrary.ManifestState manifest = DefaultBrainLibrary.readManifestState(workspaceDir);
+        List<String> requestedModules = (opts != null && opts.modules() != null) ? opts.modules() : List.of();
+        LinkedHashMap<String, String> collected = new LinkedHashMap<>();
+        int totalBytes = 0;
+
+        if (!requestedModules.isEmpty()) {
+            for (String rawMod : requestedModules) {
+                String rel = normalizeExportModuleRelPath(rawMod);
+                if (!isSafePackRelPath(rel)) {
+                    throw new IllegalArgumentException("Invalid or disallowed module path for export: '" + rawMod + "'.");
+                }
+                Path src = workspaceDir.resolve(rel).normalize();
+                if (!src.startsWith(workspaceDir.normalize()) || Files.isSymbolicLink(src) || !Files.isRegularFile(src)) {
+                    throw new IllegalArgumentException("Module file not found or disallowed (symlink): '" + rel + "'.");
+                }
+                Path srcReal = src.toRealPath();
+                if (!srcReal.startsWith(wsReal)) {
+                    throw new SecurityException("Source file escapes workspace: '" + rel + "'.");
+                }
+                if (collected.containsKey(rel)) continue;
+                if (collected.size() >= MAX_EXPORT_FILES) {
+                    throw new IllegalArgumentException("Export exceeds maximum file count (" + MAX_EXPORT_FILES + ").");
+                }
+                long fSize = Files.size(srcReal);
+                if (fSize > MAX_EXPORT_FILE_BYTES) {
+                    throw new IllegalArgumentException("File '" + rel + "' exceeds max export size (" + MAX_EXPORT_FILE_BYTES + " bytes).");
+                }
+                String content = Files.readString(srcReal, StandardCharsets.UTF_8);
+                int bytes = content.getBytes(StandardCharsets.UTF_8).length;
+                if (totalBytes + bytes > MAX_EXPORT_TOTAL_BYTES) {
+                    throw new IllegalArgumentException("Export exceeds total size cap (" + MAX_EXPORT_TOTAL_BYTES + " bytes).");
+                }
+                collected.put(rel, content);
+                totalBytes += bytes;
+            }
+        } else {
+            for (String sub : PACK_SUBDIRS) {
+                Path subDir = workspaceDir.resolve(sub).normalize();
+                if (!Files.isDirectory(subDir) || Files.isSymbolicLink(subDir)) continue;
+                if (!subDir.toRealPath().startsWith(wsReal)) continue;
+                List<Path> candidates;
+                try (Stream<Path> walk = Files.walk(subDir, MAX_WALK_DEPTH)) {
+                    candidates = walk.filter(p -> !Files.isSymbolicLink(p)
+                                    && Files.isRegularFile(p)
+                                    && p.getFileName().toString().endsWith(".js"))
+                            .sorted()
+                            .toList();
+                }
+                for (Path p : candidates) {
+                    Path pReal = p.toRealPath();
+                    if (!pReal.startsWith(wsReal)) continue;
+                    String rel = workspaceDir.relativize(p).toString().replace('\\', '/');
+                    if (!isSafePackRelPath(rel) || CORE_KERNEL_FILES.contains(rel)) continue;
+                    String content = Files.readString(pReal, StandardCharsets.UTF_8);
+                    String knownHash = manifest.fileHashes().get(rel);
+                    if (knownHash != null && !knownHash.isBlank()
+                            && knownHash.equalsIgnoreCase(DefaultBrainLibrary.sha256Normalized(content))) {
+                        continue;
+                    }
+                    if (collected.size() >= MAX_EXPORT_FILES) {
+                        throw new IllegalArgumentException("Auto-export exceeds maximum file count (" + MAX_EXPORT_FILES + "). Specify 'modules' explicitly.");
+                    }
+                    int bytes = content.getBytes(StandardCharsets.UTF_8).length;
+                    if (bytes > MAX_EXPORT_FILE_BYTES) {
+                        throw new IllegalArgumentException("File '" + rel + "' exceeds max export size (" + MAX_EXPORT_FILE_BYTES + " bytes).");
+                    }
+                    if (totalBytes + bytes > MAX_EXPORT_TOTAL_BYTES) {
+                        throw new IllegalArgumentException("Auto-export exceeds total size cap (" + MAX_EXPORT_TOTAL_BYTES + " bytes).");
+                    }
+                    collected.put(rel, content);
+                    totalBytes += bytes;
+                }
+            }
+        }
+
+        if (collected.isEmpty()) {
+            throw new IllegalArgumentException("No custom/eligible JS modules found to export for pack '" + packId + "'.");
+        }
+
+        // Validate every JS module BEFORE touching the target directory.
+        if (jsValidator != null) {
+            for (Map.Entry<String, String> entry : collected.entrySet()) {
+                String modId = entry.getKey().endsWith(".js")
+                        ? entry.getKey().substring(0, entry.getKey().length() - 3)
+                        : entry.getKey();
+                String err = jsValidator.apply(Map.entry(modId, entry.getValue()));
+                if (err != null) {
+                    throw new IllegalArgumentException("Export aborted — JS validation failed for '" + entry.getKey() + "': " + err);
+                }
+            }
+        }
+
+        // Derive cognition hooks from WM scratchpad + manifest + exported cognition/*.js modules
+        Set<String> exportedModuleIds = new LinkedHashSet<>();
+        for (String rel : collected.keySet()) {
+            exportedModuleIds.add(rel.endsWith(".js") ? rel.substring(0, rel.length() - 3) : rel);
+        }
+        Set<String> derivedHooks = new LinkedHashSet<>();
+        if (agentStateOrNull != null) {
+            String rawHooks = agentStateOrNull.getScratchValue("cognition_hooks");
+            if (rawHooks != null && !rawHooks.isBlank() && !"null".equals(rawHooks)) {
+                try {
+                    JsonElement parsed = JsonParser.parseString(rawHooks);
+                    if (parsed != null && parsed.isJsonArray()) {
+                        for (JsonElement el : parsed.getAsJsonArray()) {
+                            if (el != null && el.isJsonPrimitive()) {
+                                String h = normalizeHookId(el.getAsString());
+                                if (!h.isEmpty() && exportedModuleIds.contains(h) && derivedHooks.size() < 16) {
+                                    derivedHooks.add(h);
+                                }
+                            }
+                        }
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        for (String mh : manifest.cognitionHooks()) {
+            String h = normalizeHookId(mh);
+            if (!h.isEmpty() && exportedModuleIds.contains(h) && derivedHooks.size() < 16) {
+                derivedHooks.add(h);
+            }
+        }
+        for (String modId : exportedModuleIds) {
+            String h = normalizeHookId(modId);
+            if (!h.isEmpty() && derivedHooks.size() < 16) {
+                derivedHooks.add(h);
+            }
+        }
+
+        // Static require("...") dependency check
+        Set<String> unresolvedRequires = new LinkedHashSet<>();
+        for (String src : collected.values()) {
+            Matcher m = REQUIRE_LITERAL.matcher(src);
+            while (m.find()) {
+                String req = normalizeRel(m.group(1));
+                while (req.startsWith("./")) req = req.substring(2);
+                if (req.endsWith(".js")) req = req.substring(0, req.length() - 3);
+                if (req.isEmpty() || req.startsWith("core/")) continue;
+                if (!exportedModuleIds.contains(req)) {
+                    unresolvedRequires.add(req);
+                }
+            }
+        }
+
+        // Optional mod_knowledge subset export
+        JsonObject knowledgeBundle = null;
+        int bundledKnowledgeCount = 0;
+        if (knowledgeOrNull != null && opts != null) {
+            List<String> kKeys = opts.knowledgeKeys() != null ? opts.knowledgeKeys() : List.of();
+            String kNs = opts.knowledgeNamespace() != null ? opts.knowledgeNamespace().trim() : "";
+            if (!kKeys.isEmpty() || !kNs.isEmpty()) {
+                JsonObject candidate = knowledgeOrNull.exportSubset(kKeys, kNs);
+                if (candidate.has("entries") && candidate.get("entries").isJsonObject()
+                        && candidate.getAsJsonObject("entries").size() > 0) {
+                    knowledgeBundle = candidate;
+                    bundledKnowledgeCount = candidate.getAsJsonObject("entries").size();
+                }
+            }
+        }
+
+        // Clean existing .js files on overwrite (safe inside verified packDir)
+        Files.createDirectories(packDir);
+        Path packDirReal = packDir.toRealPath();
+        if (!packDirReal.startsWith(packsRootReal)) {
+            throw new SecurityException("Resolved export pack dir escapes skill_packs directory.");
+        }
+        if (existed) {
+            for (String sub : PACK_SUBDIRS) {
+                Path oldSub = packDir.resolve(sub);
+                if (!Files.isDirectory(oldSub) || Files.isSymbolicLink(oldSub)) continue;
+                try (Stream<Path> walk = Files.walk(oldSub, MAX_WALK_DEPTH)) {
+                    for (Path p : walk.sorted(Comparator.reverseOrder()).toList()) {
+                        if (Files.isSymbolicLink(p)) continue;
+                        if (Files.isRegularFile(p) && p.getFileName().toString().endsWith(".js")) {
+                            Files.deleteIfExists(p);
+                        } else if (Files.isDirectory(p) && !p.equals(packDir)) {
+                            try (Stream<Path> inner = Files.list(p)) {
+                                if (inner.findAny().isEmpty()) {
+                                    Files.deleteIfExists(p);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Files.deleteIfExists(packDir.resolve("mod_knowledge.json"));
+        }
+
+        JsonArray filesArr = new JsonArray();
+        for (Map.Entry<String, String> entry : collected.entrySet()) {
+            Path dst = packDir.resolve(entry.getKey()).normalize();
+            if (!dst.startsWith(packDir.normalize())) {
+                throw new SecurityException("Target file escapes export pack directory: " + entry.getKey());
+            }
+            AtomicFileStore.writeUtf8Atomic(dst, entry.getValue());
+            filesArr.add(entry.getKey());
+        }
+
+        String kind = normalizePackKind((opts != null && opts.kind() != null && !opts.kind().isBlank()) ? opts.kind() : "addon");
+        String version = (opts != null && opts.version() != null && !opts.version().isBlank())
+                ? opts.version().trim() : "1.0.0";
+        String description = (opts != null && opts.description() != null && !opts.description().isBlank())
+                ? opts.description().trim() : ("Exported skill pack '" + packId + "'");
+        String defaultBehavior = "addon".equals(kind) ? "" : "behaviors/kernel";
+
+        JsonArray hooksArr = new JsonArray();
+        for (String h : derivedHooks) hooksArr.add(h);
+        JsonArray unresolvedArr = new JsonArray();
+        for (String r : unresolvedRequires) unresolvedArr.add(r);
+
+        JsonObject packMeta = new JsonObject();
+        packMeta.addProperty("id", packId);
+        packMeta.addProperty("version", version);
+        packMeta.addProperty("kind", kind);
+        packMeta.addProperty("description", description);
+        packMeta.addProperty("defaultBehavior", defaultBehavior);
+        packMeta.add("cognitionHooks", hooksArr);
+        packMeta.add("files", filesArr);
+        if (unresolvedArr.size() > 0) {
+            packMeta.add("unresolved_requires", unresolvedArr);
+        }
+        if (knowledgeBundle != null) {
+            packMeta.addProperty("has_mod_knowledge", true);
+            packMeta.addProperty("mod_knowledge_entries", bundledKnowledgeCount);
+            AtomicFileStore.writeUtf8Atomic(packDir.resolve("mod_knowledge.json"), PRETTY_GSON.toJson(knowledgeBundle));
+        }
+
+        AtomicFileStore.writeUtf8Atomic(packDir.resolve("pack.json"), PRETTY_GSON.toJson(packMeta));
+
+        JsonObject res = new JsonObject();
+        res.addProperty("ok", true);
+        res.addProperty("pack", packId);
+        res.addProperty("kind", kind);
+        res.addProperty("version", version);
+        res.addProperty("path", packDir.toAbsolutePath().toString());
+        res.addProperty("exported_files", collected.size());
+        res.addProperty("total_bytes", totalBytes);
+        res.add("files", filesArr.deepCopy());
+        res.add("cognition_hooks", hooksArr.deepCopy());
+        if (unresolvedArr.size() > 0) {
+            res.add("unresolved_requires", unresolvedArr.deepCopy());
+        }
+        if (bundledKnowledgeCount > 0) {
+            res.addProperty("mod_knowledge_entries", bundledKnowledgeCount);
+        }
         return res;
     }
 
@@ -205,14 +578,15 @@ public final class SkillPackService {
         List<String> cleanFolders = new ArrayList<>(List.of("motor", "mechanics", "queries", "cognition", "behaviors"));
         if (!keepLearnedSkills) {
             cleanFolders.add("skills");
+            cleanFolders.add("projects");
         }
         int deletedFiles = 0;
         for (String folder : cleanFolders) {
             Path dir = workspaceDir.resolve(folder);
-            if (!Files.isDirectory(dir)) continue;
-            try (Stream<Path> s = Files.list(dir)) {
+            if (!Files.isDirectory(dir) || Files.isSymbolicLink(dir)) continue;
+            try (Stream<Path> s = Files.walk(dir, MAX_WALK_DEPTH)) {
                 for (Path p : s.toList()) {
-                    if (Files.isRegularFile(p) && p.getFileName().toString().endsWith(".js")) {
+                    if (!Files.isSymbolicLink(p) && Files.isRegularFile(p) && p.getFileName().toString().endsWith(".js")) {
                         Files.deleteIfExists(p);
                         deletedFiles++;
                     }
@@ -256,10 +630,6 @@ public final class SkillPackService {
         }
     }
 
-    /**
-     * Resolves the pack-declared default behavior module for {@code profileId}, falling back cleanly
-     * to {@code behaviors/kernel} for {@code tabula_rasa} or unknown profiles.
-     */
     public static String resolveDefaultBehavior(String profileId, Path externalPacksRoot) {
         if (isTabulaRasaProfile(profileId)) {
             return "behaviors/kernel";
@@ -282,9 +652,9 @@ public final class SkillPackService {
         if (BUNDLED_PACK_IDS.contains(packId)) {
             return loadBundledPackSpec(packId);
         }
-        if (externalPacksRoot != null) {
+        if (externalPacksRoot != null && !Files.isSymbolicLink(externalPacksRoot)) {
             Path dir = externalPacksRoot.resolve(packId).normalize();
-            if (dir.startsWith(externalPacksRoot.normalize()) && Files.isDirectory(dir)) {
+            if (dir.startsWith(externalPacksRoot.normalize()) && Files.isDirectory(dir) && !Files.isSymbolicLink(dir)) {
                 return loadExternalPackSpec(packId, dir);
             }
         }
@@ -313,6 +683,12 @@ public final class SkillPackService {
     }
 
     private static PackSpec loadExternalPackSpec(String packId, Path dir) {
+        Path realDir;
+        try {
+            realDir = dir.toRealPath();
+        } catch (IOException e) {
+            return null;
+        }
         Path packJson = dir.resolve("pack.json");
         String version = "1.0.0";
         String kind = "profile";
@@ -321,7 +697,7 @@ public final class SkillPackService {
         List<String> hooks = new ArrayList<>();
         List<String> files = new ArrayList<>();
 
-        if (Files.isRegularFile(packJson)) {
+        if (Files.isRegularFile(packJson) && !Files.isSymbolicLink(packJson)) {
             try {
                 JsonObject obj = JsonParser.parseString(Files.readString(packJson, StandardCharsets.UTF_8)).getAsJsonObject();
                 if (obj.has("version") && obj.get("version").isJsonPrimitive()) version = obj.get("version").getAsString();
@@ -337,7 +713,12 @@ public final class SkillPackService {
                     for (JsonElement el : obj.getAsJsonArray("files")) {
                         if (el.isJsonPrimitive()) {
                             String rel = normalizeRel(el.getAsString());
-                            if (isSafePackRelPath(rel) && Files.isRegularFile(dir.resolve(rel))) {
+                            Path candidate = dir.resolve(rel).normalize();
+                            if (isSafePackRelPath(rel)
+                                    && candidate.startsWith(dir.normalize())
+                                    && !Files.isSymbolicLink(candidate)
+                                    && Files.isRegularFile(candidate)
+                                    && candidate.toRealPath().startsWith(realDir)) {
                                 files.add(rel);
                             }
                         }
@@ -351,10 +732,18 @@ public final class SkillPackService {
         if (files.isEmpty()) {
             for (String sub : PACK_SUBDIRS) {
                 Path subDir = dir.resolve(sub);
-                if (!Files.isDirectory(subDir)) continue;
-                try (Stream<Path> s = Files.list(subDir)) {
-                    for (Path p : s.filter(f -> Files.isRegularFile(f) && f.getFileName().toString().endsWith(".js")).sorted().toList()) {
-                        files.add(sub + "/" + p.getFileName().toString());
+                if (!Files.isDirectory(subDir) || Files.isSymbolicLink(subDir)) continue;
+                try (Stream<Path> s = Files.walk(subDir, MAX_WALK_DEPTH)) {
+                    for (Path p : s.filter(f -> !Files.isSymbolicLink(f)
+                                    && Files.isRegularFile(f)
+                                    && f.getFileName().toString().endsWith(".js"))
+                            .sorted()
+                            .toList()) {
+                        if (!p.toRealPath().startsWith(realDir)) continue;
+                        String rel = dir.relativize(p).toString().replace('\\', '/');
+                        if (isSafePackRelPath(rel) && files.size() < MAX_EXPORT_FILES) {
+                            files.add(rel);
+                        }
                     }
                 } catch (IOException ignored) {
                 }
@@ -389,8 +778,12 @@ public final class SkillPackService {
         while (s.startsWith("/")) s = s.substring(1);
         if (s.endsWith(".js")) s = s.substring(0, s.length() - 3);
         if (!s.startsWith("cognition/") || s.contains("..") || "cognition/pipeline".equals(s)) return "";
-        String rest = s.substring("cognition/".length());
-        return (!rest.isEmpty() && !rest.contains("/")) ? s : "";
+        String[] parts = s.split("/");
+        if (parts.length < 2 || parts.length > 4) return "";
+        for (int i = 1; i < parts.length; i++) {
+            if (!SAFE_PATH_SEGMENT.matcher(parts[i]).matches()) return "";
+        }
+        return s;
     }
 
     private static JsonObject toPackSummaryJson(PackSpec spec) {
@@ -423,18 +816,39 @@ public final class SkillPackService {
 
     private static String normalizeRel(String raw) {
         String s = raw == null ? "" : raw.trim().replace('\\', '/');
+        while (s.startsWith("./")) s = s.substring(2);
         while (s.startsWith("/")) s = s.substring(1);
         return s;
     }
 
+    private static String normalizeExportModuleRelPath(String raw) {
+        String s = normalizeRel(raw);
+        if (s.isEmpty()) return "";
+        if (!s.endsWith(".js")) {
+            s = s + ".js";
+        }
+        return s;
+    }
+
     private static boolean isSafePackRelPath(String rel) {
-        if (rel == null || rel.isBlank() || rel.contains("..") || !rel.endsWith(".js")) return false;
-        for (String sub : PACK_SUBDIRS) {
-            if (rel.startsWith(sub + "/")) {
-                String rest = rel.substring(sub.length() + 1);
-                return !rest.isEmpty() && !rest.contains("/");
+        if (rel == null || rel.isBlank() || rel.contains("..") || rel.contains("\\")
+                || rel.startsWith("/") || !rel.endsWith(".js")) {
+            return false;
+        }
+        String[] parts = rel.split("/");
+        if (parts.length < 2 || parts.length > 4) {
+            return false;
+        }
+        if (!PACK_SUBDIRS.contains(parts[0])) {
+            return false;
+        }
+        for (int i = 1; i < parts.length; i++) {
+            String seg = parts[i];
+            if (seg.isEmpty() || ".".equals(seg) || "..".equals(seg)
+                    || !SAFE_PATH_SEGMENT.matcher(seg).matches()) {
+                return false;
             }
         }
-        return false;
+        return true;
     }
 }

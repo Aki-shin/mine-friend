@@ -5,6 +5,7 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import dev.minefriend.events.EventBusQueue;
 import dev.minefriend.memory.AgentStateService;
+import dev.minefriend.memory.ModKnowledgeService;
 import dev.minefriend.memory.WorldMapService;
 import dev.minefriend.server.CompanionInstance;
 import dev.minefriend.server.CompanionServerPlayer;
@@ -157,6 +158,19 @@ public final class BotCognitionBridges {
                     state.player.getX(), state.player.getY(), state.player.getZ(),
                     hints
             );
+        }
+
+        public String getKnowledgeJson(String id) {
+            ModKnowledgeService mk = state.modKnowledge();
+            if (mk == null) return "null";
+            JsonObject entry = mk.get(id);
+            return entry != null ? BridgeTickState.COMPACT_GSON.toJson(entry) : "null";
+        }
+
+        public String queryKnowledgeJson(String query, String kindOrTag, int limit) {
+            ModKnowledgeService mk = state.modKnowledge();
+            if (mk == null) return "[]";
+            return BridgeTickState.COMPACT_GSON.toJson(mk.query(query, kindOrTag, limit));
         }
     }
 

@@ -10,6 +10,7 @@ import dev.minefriend.client.ClientBridge;
 import dev.minefriend.config.MineFriendConfig;
 import dev.minefriend.events.EventBusQueue;
 import dev.minefriend.memory.AgentStateService;
+import dev.minefriend.memory.ModKnowledgeService;
 import dev.minefriend.memory.WorldMapService;
 import dev.minefriend.server.CompanionInstance;
 import dev.minefriend.server.CompanionServerPlayer;
@@ -140,6 +141,11 @@ final class McpMemoryAndConnectionTools {
         } else if ("minefriend://memory/world_map".equals(baseUri) && wm != null) {
             item.addProperty("mimeType", "application/json");
             item.addProperty("text", McpAuthAndSessionGuard.GSON.toJson(wm.readAllJson()));
+        } else if ("minefriend://memory/mod_knowledge".equals(baseUri)) {
+            ModKnowledgeService mk = runtime != null ? runtime.getModKnowledge() : null;
+            if (mk == null) throw new IllegalArgumentException("ModKnowledgeService is unavailable.");
+            item.addProperty("mimeType", "application/json");
+            item.addProperty("text", McpAuthAndSessionGuard.GSON.toJson(mk.readAllJson()));
         } else if ("minefriend://state/bottleneck".equals(baseUri) && st != null) {
             item.addProperty("mimeType", "application/json");
             item.addProperty("text", McpAuthAndSessionGuard.GSON.toJson(guard.buildEnrichedBottleneck(st, jb, 12)));
@@ -400,6 +406,77 @@ final class McpMemoryAndConnectionTools {
                 res.addProperty("ok", true);
                 res.addProperty("removed", removed);
                 res.add("summary", wm.readSummaryJson());
+                yield McpAuthAndSessionGuard.toolTextSuccess(res);
+            }
+            case "upsert_knowledge" -> {
+                ModKnowledgeService mk = runtime.getModKnowledge();
+                if (mk == null) yield McpAuthAndSessionGuard.toolError("ModKnowledgeService is unavailable.");
+                String id = McpAuthAndSessionGuard.strArg(args, "id", McpAuthAndSessionGuard.strArg(args, "name", ""));
+                if (id.isBlank()) {
+                    yield McpAuthAndSessionGuard.toolError("id (or name) is required for action='upsert_knowledge'.");
+                }
+                JsonObject patch = new JsonObject();
+                String kind = McpAuthAndSessionGuard.strArg(args, "kind", "");
+                if (!kind.isBlank()) patch.addProperty("kind", kind);
+                String summary = McpAuthAndSessionGuard.strArg(args, "summary", McpAuthAndSessionGuard.strArg(args, "text", ""));
+                if (args.has("summary") || args.has("text")) patch.addProperty("summary", summary);
+                String confidence = McpAuthAndSessionGuard.strArg(args, "confidence", "");
+                if (!confidence.isBlank()) patch.addProperty("confidence", confidence);
+                if (args.has("tags") && args.get("tags").isJsonArray()) patch.add("tags", args.getAsJsonArray("tags"));
+                if (args.has("caveats") && args.get("caveats").isJsonArray()) patch.add("caveats", args.getAsJsonArray("caveats"));
+                if (args.has("facts") && args.get("facts").isJsonObject()) {
+                    patch.add("facts", args.getAsJsonObject("facts"));
+                } else if (args.has("meta") && args.get("meta").isJsonObject()) {
+                    patch.add("facts", args.getAsJsonObject("meta"));
+                }
+                if (args.has("replace_facts") && args.get("replace_facts").isJsonPrimitive()) {
+                    patch.addProperty("replace_facts", args.get("replace_facts").getAsBoolean());
+                }
+                String actor = comp != null ? comp.getDisplayName() : "standalone";
+                try {
+                    JsonObject entry = mk.upsert(id, patch, actor);
+                    JsonObject res = new JsonObject();
+                    res.addProperty("ok", true);
+                    res.add("entry", entry);
+                    yield McpAuthAndSessionGuard.toolTextSuccess(res);
+                } catch (IllegalArgumentException e) {
+                    yield McpAuthAndSessionGuard.toolError(e.getMessage());
+                }
+            }
+            case "query_knowledge" -> {
+                ModKnowledgeService mk = runtime.getModKnowledge();
+                if (mk == null) yield McpAuthAndSessionGuard.toolError("ModKnowledgeService is unavailable.");
+                String id = McpAuthAndSessionGuard.strArg(args, "id", "").trim();
+                String query = McpAuthAndSessionGuard.strArg(args, "query", McpAuthAndSessionGuard.strArg(args, "text", ""));
+                String kindOrTag = McpAuthAndSessionGuard.strArg(args, "kind", "");
+                int limit = McpAuthAndSessionGuard.intArg(args, "limit", 8);
+                JsonObject res = new JsonObject();
+                res.addProperty("ok", true);
+                if (!id.isEmpty() && query.isBlank()) {
+                    JsonObject entry = mk.get(id);
+                    if (entry != null) {
+                        res.add("entry", entry);
+                    } else {
+                        res.add("entry", com.google.gson.JsonNull.INSTANCE);
+                    }
+                } else {
+                    JsonArray results = mk.query(query, kindOrTag, limit);
+                    res.addProperty("count", results.size());
+                    res.add("results", results);
+                }
+                yield McpAuthAndSessionGuard.toolTextSuccess(res);
+            }
+            case "remove_knowledge" -> {
+                ModKnowledgeService mk = runtime.getModKnowledge();
+                if (mk == null) yield McpAuthAndSessionGuard.toolError("ModKnowledgeService is unavailable.");
+                String id = McpAuthAndSessionGuard.strArg(args, "id", McpAuthAndSessionGuard.strArg(args, "name", ""));
+                if (id.isBlank()) {
+                    yield McpAuthAndSessionGuard.toolError("id (or name) is required for action='remove_knowledge'.");
+                }
+                JsonObject res = new JsonObject();
+                res.addProperty("ok", true);
+                res.addProperty("removed", mk.remove(id));
+                res.addProperty("total", mk.size());
                 yield McpAuthAndSessionGuard.toolTextSuccess(res);
             }
             default -> McpAuthAndSessionGuard.toolError("Unsupported manage_memory action: " + action);

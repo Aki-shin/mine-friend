@@ -150,7 +150,7 @@ final class McpToolSchemaRegistry {
         JsonObject scrProps = new JsonObject();
         addCompanionScopeProps(scrProps);
         scrProps.add("action", enumProp("string", "Script library & Skill Pack operation.",
-                List.of("list", "read", "write", "revert", "delete", "reload", "read_dts", "list_packs", "install_pack", "reset_tabula_rasa")));
+                List.of("list", "read", "write", "revert", "delete", "reload", "read_dts", "list_packs", "install_pack", "export_pack", "reset_tabula_rasa")));
         scrProps.add("module", prop("string", "Relative module path starting with 'skills/', 'queries/', 'projects/', 'motor/', 'cognition/', 'mechanics/', or 'behaviors/'."));
         scrProps.add("code", prop("string", "JavaScript source code when action='write' (validates & selectively hot-reloads non-disruptively without interrupting running modules or dropping queue state)."));
         scrProps.add("dry_run", prop("boolean", "For action='write': validate syntax/sandbox constraints only without writing to disk, creating backups, or reloading (default false)."));
@@ -158,12 +158,24 @@ final class McpToolSchemaRegistry {
         scrProps.add("provides", prop("string", "Optional comma-separated capabilities for action='write' (stored as `// @provides:` header)."));
         scrProps.add("limits", prop("string", "Optional known limitations or notes for action='write' (stored as `// @limits:` header)."));
         scrProps.add("status_label", prop("string", "Optional custom label shown on companion's overhead indicator while writing/reloading script."));
-        scrProps.add("pack", prop("string", "Skill Pack ID for action='install_pack' (e.g. 'vanilla-survival', 'living-mind' addon for curiosity_spark/boredom_impulse, or external pack folder under mine-friend/skill_packs/<id>/)."));
+        scrProps.add("pack", prop("string", "Skill Pack ID for action='install_pack' or 'export_pack' (e.g. 'vanilla-survival', 'living-mind' addon, or custom pack id under mine-friend/skill_packs/<id>/)."));
         scrProps.add("overwrite_custom", prop("boolean", "For action='install_pack': overwrite locally modified scripts instead of preserving them (default false)."));
+        JsonObject modsProp = prop("array", "Optional explicit list of module paths to include in action='export_pack' (auto-selects custom/modified non-core modules when omitted).");
+        modsProp.add("items", strItem);
+        scrProps.add("modules", modsProp);
+        scrProps.add("description", prop("string", "Pack description for action='export_pack'."));
+        scrProps.add("version", prop("string", "Semantic pack version for action='export_pack' (default '1.0.0')."));
+        scrProps.add("kind", enumProp("string", "Exported pack kind for action='export_pack' (default 'addon').", List.of("addon", "profile")));
+        scrProps.add("overwrite", prop("boolean", "For action='export_pack': overwrite an existing external pack folder (default false)."));
+        JsonObject kKeysProp = prop("array", "Optional explicit mod_knowledge entry IDs to bundle into action='export_pack'.");
+        kKeysProp.add("items", strItem.deepCopy());
+        scrProps.add("knowledge_keys", kKeysProp);
+        scrProps.add("knowledge_namespace", prop("string", "Optional mod namespace prefix (e.g. 'mekanism') whose mod_knowledge entries are bundled into action='export_pack'."));
+        scrProps.add("admin_token", prop("string", "Server admin token required for action='export_pack' when network auth is enforced."));
         scrProps.add("keep_skills", prop("boolean", "For action='reset_tabula_rasa': keep companion-authored files in `skills/` while stripping pack modules back to clean Tabula Rasa (default true)."));
         tools.add(toolDef(
                 "manage_scripts",
-                "Inspect, write, selectively hot-reload, delete scripts (`skills/*.js`, `queries/*.js`, `projects/*.js`, `motor/`, `cognition/`, `mechanics/`, `behaviors/`), read the Rhino ES6 API contract via `action='read_dts'` (`api/minefriend.d.ts` + syntax rules), or list/install Skill Packs (`list_packs`, `install_pack`, `reset_tabula_rasa`).",
+                "Inspect, write, selectively hot-reload, delete scripts (`skills/*.js`, `queries/*.js`, `projects/*.js`, `motor/`, `cognition/`, `mechanics/`, `behaviors/`), read the Rhino ES6 API contract via `action='read_dts'` (`api/minefriend.d.ts` + syntax rules), or list/install/export Skill Packs (`list_packs`, `install_pack`, `export_pack`, `reset_tabula_rasa`).",
                 scrProps,
                 List.of("action")
         ));
@@ -221,11 +233,12 @@ final class McpToolSchemaRegistry {
         // 9. manage_memory
         JsonObject memProps = new JsonObject();
         addCompanionScopeProps(memProps);
-        memProps.add("action", enumProp("string", "Memory / PIANO AgentState, internal signaling, or Spatial World Map operation.",
+        memProps.add("action", enumProp("string", "Memory / PIANO AgentState, shared mod knowledge, internal signaling, or Spatial World Map operation.",
                 List.of("read", "save_waypoint", "remove_waypoint", "add_fact", "append_diary", "set_persona",
                         "add_self_goal", "upsert_self_goal", "remove_self_goal", "set_self_goals", "remove_promise", "set_promises",
                         "set_intention", "patch_mood", "patch_relationship", "store_ltm", "query_ltm", "summarize_stm", "emit_signal",
-                        "read_map", "upsert_zone", "upsert_poi", "remove_map_entry")));
+                        "read_map", "upsert_zone", "upsert_poi", "remove_map_entry",
+                        "upsert_knowledge", "query_knowledge", "remove_knowledge")));
         memProps.add("name", prop("string", "Waypoint or LTM entry name (or fallback id for map actions)."));
         memProps.add("id", prop("string", "Zone, POI, or goal identifier."));
         memProps.add("kind", prop("string", "Zone/POI kind (e.g. 'base', 'farm', 'ore', 'cave', 'hazard'), signal kind for action='emit_signal' (default 'notice', <=48 chars), OR map category ('zone'|'container'|'poi') for action='remove_map_entry'."));
@@ -249,7 +262,14 @@ final class McpToolSchemaRegistry {
         memProps.add("protected", prop("boolean", "Whether build/clear skills should protect this zone for action='upsert_zone' (default true)."));
         memProps.add("shared", prop("boolean", "Write/remove on shared team world_map.json visible to all bots (defaults to true for protected zones, false for POIs)."));
         memProps.add("depleted", prop("boolean", "Whether a POI is depleted for action='upsert_poi' (default false)."));
-        memProps.add("meta", freeObjectProp("Optional metadata/patch object for action='upsert_poi', 'emit_signal', 'patch_mood', or 'patch_relationship'."));
+        memProps.add("meta", freeObjectProp("Optional metadata/patch object for action='upsert_poi', 'emit_signal', 'patch_mood', 'patch_relationship', or fallback 'facts' for 'upsert_knowledge'."));
+        memProps.add("summary", prop("string", "Short 1-line summary for action='upsert_knowledge' (<=256 chars)."));
+        memProps.add("confidence", enumProp("string", "Confidence level for action='upsert_knowledge'.", List.of("verified", "observed", "hypothesis")));
+        JsonObject caveatsProp = prop("array", "Optional list of caveats/pitfalls (<=8 items, <=160 chars) for action='upsert_knowledge'.");
+        caveatsProp.add("items", strItem.deepCopy());
+        memProps.add("caveats", caveatsProp);
+        memProps.add("facts", freeObjectProp("Open bounded JSON object (depth<=4, <=24 keys/object, <=4KB/entry) merge-patched onto knowledge entry for action='upsert_knowledge'."));
+        memProps.add("replace_facts", prop("boolean", "Replace facts instead of deep merge-patch for action='upsert_knowledge' (default false)."));
         memProps.add("radius", prop("number", "Spatial auto-recall radius (default 32) or fallback zone radius for action='upsert_zone'."));
         memProps.add("importance", prop("integer", "LTM importance weight 1-5 (default 3)."));
         JsonObject tagsProp = prop("array", "Optional keyword tags for action='store_ltm' or goal/promise lists.");

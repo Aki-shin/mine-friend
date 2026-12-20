@@ -79,6 +79,7 @@ public final class MineFriendRuntime {
     private volatile JsBrainEngine jsBrain;
     private volatile AgentStateService agentState;
     private volatile WorldMapService worldMap;
+    private volatile dev.minefriend.memory.ModKnowledgeService modKnowledge;
     private volatile EmbeddedMcpServer mcpServer;
 
     private MineFriendRuntime() {}
@@ -186,6 +187,21 @@ public final class MineFriendRuntime {
             ensureStandaloneRootServices();
         }
         return this.worldMap;
+    }
+
+    public dev.minefriend.memory.ModKnowledgeService getModKnowledge() {
+        dev.minefriend.memory.ModKnowledgeService shared = serverCompanionManager.getSharedModKnowledge();
+        if (shared != null) {
+            return shared;
+        }
+        if (this.modKnowledge == null && config != null && config.getBaseDir() != null) {
+            synchronized (this) {
+                if (this.modKnowledge == null) {
+                    this.modKnowledge = new dev.minefriend.memory.ModKnowledgeService(config.getBaseDir());
+                }
+            }
+        }
+        return this.modKnowledge;
     }
     public FriendActionTracker getFriendActionTracker() { return friendActionTracker; }
     public ServerCompanionManager getServerCompanionManager() { return serverCompanionManager; }
@@ -366,6 +382,12 @@ public final class MineFriendRuntime {
         }
         if (this.worldMap != null) {
             this.worldMap.flush();
+        }
+        if (this.modKnowledge != null) {
+            this.modKnowledge.flush();
+        }
+        if (this.jsBrain != null) {
+            this.jsBrain.flushSkillStats();
         }
         AtomicFileStore.flushAll();
         if (this.activeServer == server) {

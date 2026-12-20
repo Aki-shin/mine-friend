@@ -393,6 +393,9 @@ final class CompanionPerceptionMonitor {
         }
         d.addProperty("in_water", bot.isInWater());
         d.addProperty("on_ground", bot.onGround());
+        if (jsBrain != null) {
+            jsBrain.recordSkillStall(branch, "action_stalled:" + stalledSec + "s");
+        }
         eventBus.publish("action_stalled",
                 "No physical progress for " + stalledSec + "s during '" + branch + "'",
                 d);

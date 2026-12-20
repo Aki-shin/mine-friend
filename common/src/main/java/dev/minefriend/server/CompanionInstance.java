@@ -762,6 +762,7 @@ public final class CompanionInstance {
         jsBrain.clearTransientGoalParams(false);
         config.saveSync();
         jsBrain.resetActiveBranchToIdle();
+        jsBrain.flushSkillStats();
         hardwareBridge.resetAll();
         if (agentState != null) {
             agentState.patchIntentionStatus("idle", effReason);
@@ -796,6 +797,7 @@ public final class CompanionInstance {
         jsBrain.clearTransientGoalParams(false);
         config.saveSync();
         jsBrain.resetActiveBranchToIdle();
+        jsBrain.flushSkillStats();
         hardwareBridge.resetAll();
         stateDiffTracker.reset();
         if (agentState != null) {
@@ -993,6 +995,7 @@ public final class CompanionInstance {
             jsBrain.clearTransientGoalParams(false);
             config.saveSync();
             jsBrain.resetActiveBranchToIdle();
+            jsBrain.flushSkillStats();
             hardwareBridge.resetAll();
             if (agentState != null) {
                 agentState.patchIntentionStatus("idle", "removed_externally");

@@ -6,6 +6,7 @@ import com.google.gson.JsonParser;
 import dev.minefriend.Constants;
 import dev.minefriend.MineFriendRuntime;
 import dev.minefriend.config.MineFriendConfig;
+import dev.minefriend.memory.ModKnowledgeService;
 import dev.minefriend.memory.WorldMapService;
 import dev.minefriend.skin.SkinWorkshopService;
 import net.minecraft.server.MinecraftServer;
@@ -46,6 +47,7 @@ public final class ServerCompanionManager {
     private volatile MineFriendConfig rootConfig;
     private volatile MineFriendRuntime runtime;
     private volatile WorldMapService sharedWorldMap;
+    private volatile ModKnowledgeService sharedModKnowledge;
 
     private final ConcurrentHashMap<String, CompanionInstance> companions = new ConcurrentHashMap<>();
     private final Map<String, Integer> tickFailStreak = new ConcurrentHashMap<>();
@@ -69,12 +71,17 @@ public final class ServerCompanionManager {
             Constants.LOG.warn("Failed creating companions/shared directory", e);
         }
         this.sharedWorldMap = WorldMapService.forExactFile(rootBaseDir.resolve("shared").resolve("world_map.json"));
+        this.sharedModKnowledge = ModKnowledgeService.forExactFile(rootBaseDir.resolve("shared").resolve("mod_knowledge.json"));
         migrateLegacyWorkspaceIfNeeded(rootBaseDir, rootConfig);
         preloadKnownSkinPreferences(rootBaseDir);
     }
 
     public WorldMapService getSharedWorldMap() {
         return sharedWorldMap;
+    }
+
+    public ModKnowledgeService getSharedModKnowledge() {
+        return sharedModKnowledge;
     }
 
     /**
@@ -611,6 +618,9 @@ public final class ServerCompanionManager {
         if (sharedWorldMap != null) {
             sharedWorldMap.flush();
         }
+        if (sharedModKnowledge != null) {
+            sharedModKnowledge.flush();
+        }
     }
 
     public synchronized void shutdownAll() {
@@ -625,6 +635,9 @@ public final class ServerCompanionManager {
         }
         if (sharedWorldMap != null) {
             sharedWorldMap.flush();
+        }
+        if (sharedModKnowledge != null) {
+            sharedModKnowledge.flush();
         }
         companions.clear();
     }

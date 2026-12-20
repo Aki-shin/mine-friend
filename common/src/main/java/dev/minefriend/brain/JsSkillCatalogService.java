@@ -122,6 +122,7 @@ final class JsSkillCatalogService {
         JsonArray out = new JsonArray();
         Set<String> availableIds = new LinkedHashSet<>();
         appendSkillEntries(out, "skills", true, Set.of());
+        appendSkillEntries(out, "projects", true, Set.of());
         appendSkillEntries(out, "mechanics", false, Set.of());
         appendSkillEntries(out, "motor", false, Set.of());
         appendSkillEntries(out, "behaviors", false, Set.of("kernel", "body_reflexes"));

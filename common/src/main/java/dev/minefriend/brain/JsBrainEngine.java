@@ -161,6 +161,7 @@ public final class JsBrainEngine {
     private final AtomicInteger consecutiveTruncatedTimeouts = new AtomicInteger(0);
 
     private final JsSkillCatalogService skillCatalogService;
+    private final SkillStatsService skillStatsService;
 
     static boolean isAllowedSandboxClass(String rawName) {
         return JsSandboxRuntime.isAllowedSandboxClass(rawName);
@@ -183,12 +184,25 @@ public final class JsBrainEngine {
         this.eventBus = eventBus;
         this.workspaceDir = config.getBaseDir();
         this.activeBehaviorName = config.getActiveBehavior();
+        this.skillStatsService = new SkillStatsService(workspaceDir);
         this.taskQueue = new JsTaskQueue(
                 config,
                 eventBus,
                 () -> this.agentStateRef,
                 JsBrainEngine::normalizeModuleId,
-                this::resetCircuitBreaker
+                this::resetCircuitBreaker,
+                new JsTaskQueue.TaskOutcomeListener() {
+                    @Override
+                    public void onComplete(String module, double durationSec) {
+                        recordSkillSuccess(module, Math.round(Math.max(0.0, durationSec) * 1000.0));
+                    }
+
+                    @Override
+                    public void onFail(String module, double durationSec, String reason) {
+                        String kind = SkillStatsService.classifyFailureReason(reason);
+                        recordSkillFailure(module, kind, reason);
+                    }
+                }
         );
 
         Path externalPacksDir = resolveExternalPacksRoot(workspaceDir);
@@ -221,7 +235,57 @@ public final class JsBrainEngine {
     }
 
     public void shutdown() {
+        flushSkillStats();
         reloadExecutor.shutdownNow();
+    }
+
+    public SkillStatsService getSkillStatsService() {
+        return skillStatsService;
+    }
+
+    public void flushSkillStats() {
+        skillStatsService.flush();
+    }
+
+    public void recordSkillStall(String moduleOrBranch, String reason) {
+        String modId = normalizeModuleId(moduleOrBranch);
+        if (taskQueue.size() > 0) {
+            JsonObject head = taskQueue.getHeadSummary();
+            if (head != null && head.has("module") && head.get("module").isJsonPrimitive()) {
+                modId = normalizeModuleId(head.get("module").getAsString());
+            }
+        }
+        if (modId.isEmpty() || "idle".equals(modId) || "kernel/idle".equals(modId) || "paused".equals(modId)) {
+            return;
+        }
+        Path p = workspaceDir.resolve(modId + ".js").normalize();
+        if (!p.startsWith(workspaceDir.normalize()) || !Files.isRegularFile(p)) {
+            return;
+        }
+        recordSkillFailure(modId, "stall", reason);
+    }
+
+    private void recordSkillSuccess(String rawModId, long durationMs) {
+        String modId = normalizeModuleId(rawModId);
+        if (modId.isEmpty()) return;
+        skillStatsService.recordSuccess(modId, computeModuleShortHash(modId), durationMs);
+    }
+
+    private void recordSkillFailure(String rawModId, String kind, String reason) {
+        String modId = normalizeModuleId(rawModId);
+        if (modId.isEmpty()) return;
+        skillStatsService.recordFailure(modId, computeModuleShortHash(modId), kind, reason);
+    }
+
+    private String computeModuleShortHash(String moduleId) {
+        try {
+            Path filePath = workspaceDir.resolve(moduleId + ".js").normalize();
+            if (filePath.startsWith(workspaceDir.normalize()) && Files.isRegularFile(filePath)) {
+                return SkillStatsService.shortCodeHash(Files.readString(filePath, StandardCharsets.UTF_8));
+            }
+        } catch (IOException ignored) {
+        }
+        return "";
     }
 
     public String getActiveBehaviorName() {
@@ -411,9 +475,19 @@ public final class JsBrainEngine {
                         synchronized (recentErrorTimestampsMs) {
                             recentErrorTimestampsMs.clear();
                         }
+                        if (failedReflex != null) {
+                            recordSkillFailure(failedReflex, "code", msg);
+                        } else if (activeBehaviorName != null && !"behaviors/kernel".equals(activeBehaviorName)) {
+                            recordSkillFailure(activeBehaviorName, "code", msg);
+                        }
                         performAutoRollback(msg);
                     } else if (!msg.equals(lastRuntimeError)) {
                         lastRuntimeError = msg;
+                        if (failedReflex != null) {
+                            recordSkillFailure(failedReflex, "code", msg);
+                        } else if (activeBehaviorName != null && !"behaviors/kernel".equals(activeBehaviorName)) {
+                            recordSkillFailure(activeBehaviorName, "code", msg);
+                        }
                         Constants.LOG.warn("JS Brain tick error in {}: {}", activeBehaviorName, msg);
                         JsonObject errData = new JsonObject();
                         errData.addProperty("behavior", activeBehaviorName);
@@ -1220,6 +1294,23 @@ public final class JsBrainEngine {
             ScriptableObject.putProperty(scopeRef, "__clearDirectModule", new BaseFunction() {
                 @Override
                 public Object call(Context innerCx, Scriptable scope, Scriptable thisObj, Object[] args) {
+                    if (args.length >= 2 && args[0] != null && args[1] != null) {
+                        String directMod = normalizeModuleId(Context.toString(args[0]));
+                        String outcome = Context.toString(args[1]).trim().toLowerCase(Locale.ROOT);
+                        String reason = (args.length >= 3 && args[2] != null) ? Context.toString(args[2]) : "";
+                        long durMs = 0L;
+                        if (args.length >= 4 && args[3] != null) {
+                            double d = Context.toNumber(args[3]);
+                            if (Double.isFinite(d) && d > 0.0) durMs = Math.round(d);
+                        }
+                        if (!directMod.isEmpty()) {
+                            if ("ok".equals(outcome) || "success".equals(outcome)) {
+                                recordSkillSuccess(directMod, durMs);
+                            } else if ("code".equals(outcome) || "timeout".equals(outcome) || "stall".equals(outcome) || "env".equals(outcome)) {
+                                recordSkillFailure(directMod, outcome, reason);
+                            }
+                        }
+                    }
                     clearTransientGoalParams(true);
                     activeBranchName = "kernel/idle";
                     passiveBranch = true;
@@ -1356,7 +1447,9 @@ public final class JsBrainEngine {
     }
 
     public JsonArray buildLearnedSkillsCatalogJson() {
-        return skillCatalogService.buildSkillCatalogJson();
+        JsonArray catalog = skillCatalogService.buildSkillCatalogJson();
+        skillStatsService.overlayStatsOntoCatalog(catalog);
+        return catalog;
     }
 
     public Set<String> getAvailableSkillIdsSnapshot() {

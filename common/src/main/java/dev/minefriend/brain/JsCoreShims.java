@@ -410,6 +410,25 @@ final class JsCoreShims {
                     }
                 };
 
+                var knowledgeApi = {
+                    get: function(id) {
+                        if (!bridge.state || typeof bridge.state.getKnowledgeJson !== "function") return null;
+                        return safeJsonParse(bridge.state.getKnowledgeJson(String(id || "")), null);
+                    },
+                    query: function(q, kindOrTagOrLimit, limit) {
+                        if (!bridge.state || typeof bridge.state.queryKnowledgeJson !== "function") return [];
+                        var filter = "";
+                        var max = 8;
+                        if (typeof kindOrTagOrLimit === "number") {
+                            max = kindOrTagOrLimit;
+                        } else if (kindOrTagOrLimit !== undefined && kindOrTagOrLimit !== null) {
+                            filter = String(kindOrTagOrLimit);
+                            if (typeof limit === "number") max = limit;
+                        }
+                        return safeJsonParse(bridge.state.queryKnowledgeJson(String(q || ""), filter, max), []);
+                    }
+                };
+
                 var ctx = {
                     self: bridge.self,
                     friend: bridge.friend,
@@ -419,6 +438,7 @@ final class JsCoreShims {
                     nav: bridge.nav,
                     sensors: bridge.sensors,
                     recipes: recipesApi,
+                    knowledge: knowledgeApi,
                     state: stateApi,
                     map: mapApi,
                     events: eventsApi,
@@ -634,6 +654,25 @@ final class JsCoreShims {
                     }
                 };
 
+                var readOnlyKnowledgeApi = {
+                    get: function(id) {
+                        if (!bridge.state || typeof bridge.state.getKnowledgeJson !== "function") return null;
+                        return safeJsonParse(bridge.state.getKnowledgeJson(String(id || "")), null);
+                    },
+                    query: function(q, kindOrTagOrLimit, limit) {
+                        if (!bridge.state || typeof bridge.state.queryKnowledgeJson !== "function") return [];
+                        var filter = "";
+                        var max = 8;
+                        if (typeof kindOrTagOrLimit === "number") {
+                            max = kindOrTagOrLimit;
+                        } else if (kindOrTagOrLimit !== undefined && kindOrTagOrLimit !== null) {
+                            filter = String(kindOrTagOrLimit);
+                            if (typeof limit === "number") max = limit;
+                        }
+                        return safeJsonParse(bridge.state.queryKnowledgeJson(String(q || ""), filter, max), []);
+                    }
+                };
+
                 var ctx = {
                     self: bridge.self,
                     friend: bridge.friend,
@@ -642,6 +681,7 @@ final class JsCoreShims {
                     sensors: bridge.sensors,
                     nav: bridge.nav,
                     recipes: recipesApi,
+                    knowledge: readOnlyKnowledgeApi,
                     map: readOnlyMapApi,
                     listSkills: function() {
                         return (typeof __listSkillModules === "function") ? safeJsonParse(__listSkillModules(), []) : [];

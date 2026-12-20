@@ -170,7 +170,7 @@ module.exports = {
           try {
             if (ctx.raw && typeof ctx.raw.clearControls === "function") ctx.raw.clearControls();
           } catch (ignoreTimeoutClear) {}
-          if (typeof __clearDirectModule === "function") __clearDirectModule();
+          if (typeof __clearDirectModule === "function") __clearDirectModule(directMod, "timeout", "Timed out after " + mTimeoutSec + "s", Math.round(directActiveTicks * 50));
           return "FAILURE";
         }
       }
@@ -182,13 +182,14 @@ module.exports = {
           return "RUNNING";
         }
         if (directRes === "SUCCESS" || directRes === "FAILURE") {
+          var doneTicks = directActiveTicks;
           directActiveTicks = 0;
           activeDirectKey = "";
           if (!(modParams && modParams.repeat === true)) {
             try {
               if (ctx.raw && typeof ctx.raw.clearControls === "function") ctx.raw.clearControls();
             } catch (ignoreDoneClear) {}
-            if (typeof __clearDirectModule === "function") __clearDirectModule();
+            if (typeof __clearDirectModule === "function") __clearDirectModule(directMod, directRes === "SUCCESS" ? "ok" : "env", directRes === "FAILURE" ? "returned FAILURE" : "", Math.round(doneTicks * 50));
           }
         }
         return directRes;
@@ -200,7 +201,7 @@ module.exports = {
         activeDirectKey = "";
         reportScriptError(ctx, "kernel_mod_err_" + directMod, directMod, modErr);
         if (!(modParams && modParams.repeat === true)) {
-          if (typeof __clearDirectModule === "function") __clearDirectModule();
+          if (typeof __clearDirectModule === "function") __clearDirectModule(directMod, "code", String(modErr), 0);
         }
         return "FAILURE";
       }

@@ -30,6 +30,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -635,6 +636,7 @@ final class McpWorldAndScriptTools {
                     comp.markLearningSkill(!statusLabel.isEmpty() ? statusLabel : modArg, 8000L);
                 }
                 AtomicFileStore.writeUtf8Atomic(target, finalSrc);
+                jb.getSkillStatsService().onModuleSourceChanged(normMod, finalSrc);
                 Path bak = target.resolveSibling(target.getFileName().toString() + ".bak");
                 jb.invalidateSkillCatalogCache();
                 JsonObject status = jb.reloadSingleOrValidateModule(normMod);
@@ -657,6 +659,7 @@ final class McpWorldAndScriptTools {
                     yield McpAuthAndSessionGuard.toolError("Backup validation failed (file NOT reverted): " + syntaxErr);
                 }
                 Files.copy(bak, target, StandardCopyOption.REPLACE_EXISTING);
+                jb.getSkillStatsService().onModuleSourceChanged(normMod, bakSource);
                 jb.invalidateSkillCatalogCache();
                 JsonObject status = jb.reloadSingleOrValidateModule(normMod);
                 status.addProperty("reverted", true);
@@ -674,6 +677,7 @@ final class McpWorldAndScriptTools {
                 if (!Files.exists(target)) yield McpAuthAndSessionGuard.toolError("Script does not exist: " + target);
                 String modId = rawMod.endsWith(".js") ? rawMod.substring(0, rawMod.length() - 3) : rawMod;
                 Files.delete(target);
+                jb.getSkillStatsService().removeModule(modId);
                 jb.invalidateSkillCatalogCache();
                 jb.pruneMissingReflexes(true);
                 JsonObject status;
@@ -693,7 +697,8 @@ final class McpWorldAndScriptTools {
                 String packId = McpAuthAndSessionGuard.strArg(args, "pack", SkillPackService.PACK_VANILLA_SURVIVAL);
                 boolean overwriteCustom = McpAuthAndSessionGuard.boolArg(args, "overwrite_custom", false);
                 Path externalPacksRoot = runtime.getConfig().getBaseDir().resolve("skill_packs");
-                JsonObject packRes = SkillPackService.installPack(base, packId, externalPacksRoot, overwriteCustom);
+                JsonObject packRes = SkillPackService.installPack(
+                        base, packId, externalPacksRoot, overwriteCustom, runtime.getModKnowledge());
                 MineFriendConfig targetCfg = comp != null ? comp.getConfig() : runtime.getConfig();
                 String packKind = McpAuthAndSessionGuard.strArg(packRes, "kind", "profile");
                 if (!"addon".equalsIgnoreCase(packKind)) {
@@ -703,10 +708,65 @@ final class McpWorldAndScriptTools {
                 packRes.add("brain", jb.rebuildRuntime());
                 yield McpAuthAndSessionGuard.toolTextSuccess(packRes);
             }
+            case "export_pack" -> {
+                MineFriendConfig rootCfg = runtime.getConfig();
+                if (rootCfg != null && rootCfg.isAuthEnforced()
+                        && !McpAuthAndSessionGuard.isValidAdminToken(rootCfg, args)) {
+                    yield McpAuthAndSessionGuard.toolError("Valid admin_token is required for action='export_pack' when network auth is enforced.");
+                }
+                String packId = McpAuthAndSessionGuard.strArg(args, "pack", "");
+                if (packId.isBlank()) {
+                    yield McpAuthAndSessionGuard.toolError("pack is required for action='export_pack'.");
+                }
+                List<String> modules = new ArrayList<>();
+                if (args.has("modules") && args.get("modules").isJsonArray()) {
+                    for (JsonElement el : args.getAsJsonArray("modules")) {
+                        if (el != null && el.isJsonPrimitive()) {
+                            modules.add(el.getAsString());
+                        }
+                    }
+                }
+                List<String> knowledgeKeys = new ArrayList<>();
+                if (args.has("knowledge_keys") && args.get("knowledge_keys").isJsonArray()) {
+                    for (JsonElement el : args.getAsJsonArray("knowledge_keys")) {
+                        if (el != null && el.isJsonPrimitive()) {
+                            knowledgeKeys.add(el.getAsString());
+                        }
+                    }
+                }
+                SkillPackService.ExportOptions opts = new SkillPackService.ExportOptions(
+                        McpAuthAndSessionGuard.strArg(args, "description", ""),
+                        McpAuthAndSessionGuard.strArg(args, "version", "1.0.0"),
+                        McpAuthAndSessionGuard.strArg(args, "kind", "addon"),
+                        modules,
+                        McpAuthAndSessionGuard.boolArg(args, "overwrite", false),
+                        knowledgeKeys,
+                        McpAuthAndSessionGuard.strArg(args, "knowledge_namespace", "")
+                );
+                Path externalPacksRoot = runtime.getConfig().getBaseDir().resolve("skill_packs");
+                AgentStateService st = comp != null ? comp.getAgentState() : runtime.getAgentState();
+                try {
+                    JsonObject exportRes = SkillPackService.exportPack(
+                            base,
+                            packId,
+                            externalPacksRoot,
+                            opts,
+                            entry -> jb.validateModuleSource(entry.getKey(), entry.getValue()),
+                            st,
+                            runtime.getModKnowledge()
+                    );
+                    yield McpAuthAndSessionGuard.toolTextSuccess(exportRes);
+                } catch (IllegalArgumentException | SecurityException e) {
+                    yield McpAuthAndSessionGuard.toolError(e.getMessage());
+                }
+            }
             case "reset_tabula_rasa" -> {
                 boolean keepSkills = McpAuthAndSessionGuard.boolArg(args, "keep_skills", true);
                 jb.clearTaskQueue();
                 jb.clearAllParamsOnReset();
+                if (!keepSkills) {
+                    jb.getSkillStatsService().clearAll();
+                }
                 JsonObject resetRes = SkillPackService.resetToTabulaRasa(base, keepSkills);
                 MineFriendConfig targetCfg = comp != null ? comp.getConfig() : runtime.getConfig();
                 targetCfg.setActiveParamsJson("{}", false);

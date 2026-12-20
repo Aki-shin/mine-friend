@@ -93,6 +93,10 @@ public final class BotHardwareBridge {
     private final BridgeTickState tickState;
     private final BotVisionScanner visionScanner;
 
+    void setModKnowledgeOverride(dev.minefriend.memory.ModKnowledgeService modKnowledge) {
+        this.tickState.modKnowledgeOverride = modKnowledge;
+    }
+
     public final SelfApi self;
     public final FriendApi friend;
     public final BotCognitionBridges.PeersApi peers;

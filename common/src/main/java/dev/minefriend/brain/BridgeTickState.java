@@ -5,6 +5,7 @@ import dev.minefriend.MineFriendRuntime;
 import dev.minefriend.client.ClientBridge;
 import dev.minefriend.events.EventBusQueue;
 import dev.minefriend.memory.AgentStateService;
+import dev.minefriend.memory.ModKnowledgeService;
 import dev.minefriend.memory.WorldMapService;
 import dev.minefriend.server.CompanionServerPlayer;
 import net.minecraft.core.BlockPos;
@@ -57,6 +58,7 @@ final class BridgeTickState {
     final EventBusQueue eventBusOverride;
     final JsBrainEngine jsBrainOverride;
     final WorldMapService worldMapOverride;
+    volatile ModKnowledgeService modKnowledgeOverride;
     final Consumer<String> selfChatMarker;
 
     volatile boolean readOnlyView = false;
@@ -153,6 +155,11 @@ final class BridgeTickState {
     WorldMapService worldMap() {
         if (worldMapOverride != null) return worldMapOverride;
         return runtime != null ? runtime.getWorldMap() : null;
+    }
+
+    ModKnowledgeService modKnowledge() {
+        if (modKnowledgeOverride != null) return modKnowledgeOverride;
+        return runtime != null ? runtime.getModKnowledge() : null;
     }
 
     ClientBridge clientBridge() {

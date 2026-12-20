@@ -322,6 +322,8 @@ public final class EmbeddedMcpServer {
                 "WM, STM, LTM, waypoints, persona, goals, and recent diary (supports optional ?companion=<key>)."));
         resources.add(resourceDef("minefriend://memory/world_map", "Spatial World Map", "application/json",
                 "Structured spatial zones, indexed containers, and POIs (`world_map.json`, supports optional ?companion=<key>)."));
+        resources.add(resourceDef("minefriend://memory/mod_knowledge", "Shared Mod Knowledge", "application/json",
+                "Instance-shared discovered modded/vanilla mechanics, blocks, items, entities, and caveats (`mod_knowledge.json`)."));
         resources.add(resourceDef("minefriend://state/bottleneck", "PIANO Cognitive Bottleneck", "application/json",
                 "Compact cognitive snapshot (supports optional ?companion=<key>)."));
         JsonObject out = new JsonObject();
