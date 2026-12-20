@@ -824,8 +824,11 @@ public final class JsBrainEngine {
             if (res.has("preserved_live_runtime") && res.get("preserved_live_runtime").getAsBoolean()) {
                 this.activeBehaviorName = prevBehavior;
                 this.inlineScriptOverride = prevInline;
-                res.addProperty("active_behavior", prevBehavior);
-                return res;
+                JsonObject compactErr = getCompactActionStatusJson();
+                compactErr.addProperty("ok", false);
+                if (res.has("last_error")) compactErr.add("last_error", res.get("last_error"));
+                compactErr.addProperty("preserved_live_runtime", true);
+                return compactErr;
             }
             if (!isInlineCode) {
                 config.setActiveBehavior(this.activeBehaviorName);
@@ -844,7 +847,7 @@ public final class JsBrainEngine {
             this.activeParamsVersion.incrementAndGet();
             eventBus.markActivityNow();
             eventBus.clearRepeatedActivity();
-            return getStatusJson();
+            return getCompactActionStatusJson();
         }
     }
 
@@ -859,7 +862,7 @@ public final class JsBrainEngine {
         this.activeBehaviorStartedAtMs = System.currentTimeMillis();
         eventBus.markActivityNow();
         eventBus.clearRepeatedActivity();
-        return getStatusJson();
+        return getCompactActionStatusJson();
     }
 
     public boolean isBrainEnabled() {
@@ -1090,7 +1093,7 @@ public final class JsBrainEngine {
 
     public JsonObject enqueueTask(JsonObject taskObj, boolean front) {
         JsTaskQueue.EnqueueOutcome outcome = taskQueue.enqueue(taskObj, front);
-        JsonObject status = getStatusJson();
+        JsonObject status = getCompactActionStatusJson();
         status.addProperty("enqueued_task_id", outcome.task().id());
         status.addProperty("enqueued_module", outcome.task().module());
         return status;
@@ -1101,7 +1104,7 @@ public final class JsBrainEngine {
         if (taskQueue.size() == 0) {
             resetActiveBranchToIdle();
         }
-        JsonObject status = getStatusJson();
+        JsonObject status = getCompactActionStatusJson();
         status.add("dropped_tasks", droppedToJsonArray(dropped));
         return status;
     }
@@ -1109,7 +1112,7 @@ public final class JsBrainEngine {
     public JsonObject clearTaskQueue() {
         List<JsTaskQueue.DroppedTaskSummary> dropped = taskQueue.clearAndReturnDropped("queue_cleared");
         resetActiveBranchToIdle();
-        JsonObject status = getStatusJson();
+        JsonObject status = getCompactActionStatusJson();
         status.addProperty("cleared_tasks", dropped.size());
         status.add("dropped_tasks", droppedToJsonArray(dropped));
         return status;
@@ -1717,6 +1720,63 @@ public final class JsBrainEngine {
             obj.add("active_params", JsonParser.parseString(activeParamsJson != null ? activeParamsJson : "{}"));
         } catch (Exception e) {
             obj.add("active_params", new JsonObject());
+        }
+        return obj;
+    }
+
+    /**
+     * Compact status returned by mutation actions on {@code activate_behavior}
+     * (omits verbose {@code available_*} arrays and host {@code workspace_dir}).
+     */
+    public JsonObject getCompactActionStatusJson() {
+        CompiledRuntime rt = this.activeRuntime;
+        String effectiveErr = lastRuntimeError != null ? lastRuntimeError : (rt != null ? rt.compileError : null);
+        String effectiveCogErr = lastCognitionRuntimeError != null
+                ? lastCognitionRuntimeError
+                : (rt != null ? rt.cognitionCompileError : null);
+
+        JsonObject obj = new JsonObject();
+        obj.addProperty("ok", effectiveErr == null);
+        obj.addProperty("brain_enabled", config.isBrainEnabled());
+        obj.addProperty("brain_profile", config.getBrainProfile());
+        obj.addProperty("active_behavior", activeBehaviorName);
+        obj.addProperty("active_branch", activeBranchName);
+        obj.addProperty("last_tick_status", lastStatus);
+        obj.addProperty("last_tick_ms", lastTickMs);
+        obj.addProperty("task_queue_size", getTaskQueueSize());
+        obj.add("task_queue", getTaskQueueJson());
+        if (effectiveErr != null) {
+            obj.addProperty("last_error", effectiveErr);
+        }
+        if (effectiveCogErr != null) {
+            obj.addProperty("last_cognition_error", effectiveCogErr);
+        }
+        if (!divergedCoreFiles.isEmpty()) {
+            JsonArray divArr = new JsonArray();
+            for (String f : divergedCoreFiles) divArr.add(f);
+            obj.add("diverged_core_files", divArr);
+        }
+        return obj;
+    }
+
+    /**
+     * Compact {@code brain} section for default {@code get_world_snapshot} (includes bounded {@code active_params}).
+     */
+    public JsonObject getCompactSnapshotBrainJson() {
+        JsonObject obj = getCompactActionStatusJson();
+        JsonObject ap = getActiveParamsObject();
+        if (ap != null && ap.size() > 0) {
+            String apStr = ap.toString();
+            if (apStr.length() <= 1024) {
+                obj.add("active_params", ap);
+            } else {
+                JsonObject compactAp = new JsonObject();
+                compactAp.addProperty("truncated", true);
+                compactAp.addProperty("bytes", apStr.length());
+                if (ap.has("reflexes")) compactAp.add("reflexes", ap.get("reflexes"));
+                if (ap.has("fallback")) compactAp.add("fallback", ap.get("fallback"));
+                obj.add("active_params", compactAp);
+            }
         }
         return obj;
     }

@@ -48,6 +48,8 @@ public final class MineFriendConfig {
     private int autoRespawnAfterSec = 75;
     private boolean autoRejoinOnServerStart = false;
     private int mcpMaxWaitSec = 55;
+    private int contextPressureBytes = 180_000;
+    private int contextPressureWakeups = 40;
 
     private transient Path baseDir;
 
@@ -128,6 +130,8 @@ public final class MineFriendConfig {
                 cfg.activeBehavior = rootDefaults.getActiveBehavior();
                 cfg.autoRejoinOnServerStart = rootDefaults.isAutoRejoinOnServerStart();
                 cfg.mcpMaxWaitSec = rootDefaults.getMcpMaxWaitSec();
+                cfg.contextPressureBytes = rootDefaults.getContextPressureBytes();
+                cfg.contextPressureWakeups = rootDefaults.getContextPressureWakeups();
             }
         }
         cfg.baseDir = companionDir;
@@ -397,6 +401,24 @@ public final class MineFriendConfig {
 
     public synchronized void setMcpMaxWaitSec(int sec) {
         this.mcpMaxWaitSec = sec <= 0 ? 55 : Math.max(5, Math.min(300, sec));
+        save();
+    }
+
+    public synchronized int getContextPressureBytes() {
+        return contextPressureBytes <= 0 ? 180_000 : Math.max(32_768, Math.min(2_000_000, contextPressureBytes));
+    }
+
+    public synchronized void setContextPressureBytes(int bytes) {
+        this.contextPressureBytes = bytes <= 0 ? 180_000 : Math.max(32_768, Math.min(2_000_000, bytes));
+        save();
+    }
+
+    public synchronized int getContextPressureWakeups() {
+        return contextPressureWakeups <= 0 ? 40 : Math.max(10, Math.min(500, contextPressureWakeups));
+    }
+
+    public synchronized void setContextPressureWakeups(int wakeups) {
+        this.contextPressureWakeups = wakeups <= 0 ? 40 : Math.max(10, Math.min(500, wakeups));
         save();
     }
 

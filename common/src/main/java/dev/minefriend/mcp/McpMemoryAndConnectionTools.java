@@ -534,6 +534,14 @@ final class McpMemoryAndConnectionTools {
                 || (args.has("mcpMaxWaitSec") && !args.get("mcpMaxWaitSec").isJsonNull())) {
             return "mcp_max_wait_sec cannot be modified via MCP; edit mine-friend/config.json manually on the server.";
         }
+        if ((args.has("context_pressure_bytes") && !args.get("context_pressure_bytes").isJsonNull())
+                || (args.has("contextPressureBytes") && !args.get("contextPressureBytes").isJsonNull())) {
+            return "context_pressure_bytes cannot be modified via MCP; edit mine-friend/config.json manually on the server.";
+        }
+        if ((args.has("context_pressure_wakeups") && !args.get("context_pressure_wakeups").isJsonNull())
+                || (args.has("contextPressureWakeups") && !args.get("contextPressureWakeups").isJsonNull())) {
+            return "context_pressure_wakeups cannot be modified via MCP; edit mine-friend/config.json manually on the server.";
+        }
         return null;
     }
 

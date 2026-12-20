@@ -61,6 +61,8 @@ public final class MineFriendGameTests {
         FakeClientConnection conn = new FakeClientConnection();
         conn.setOwner(bot);
         server.getPlayerList().placeNewPlayer(conn, bot, CommonListenerCookie.createInitial(profile, false));
+        bot.getInventory().clearContent();
+        bot.removeAllEffects();
 
         Vec3 abs = helper.absoluteVec(new Vec3(relX, relY, relZ));
         bot.teleportTo(level, abs.x, abs.y, abs.z, 0.0f, 0.0f);

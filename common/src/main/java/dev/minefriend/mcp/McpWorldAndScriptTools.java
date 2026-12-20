@@ -59,6 +59,19 @@ final class McpWorldAndScriptTools {
         this.standaloneDiffTracker = standaloneDiffTracker;
     }
 
+    private static final long RESYNC_COOLDOWN_MS = 5_000L;
+    private static final Set<String> ALLOWED_SNAPSHOT_SECTIONS = Set.of(
+            "core", "scene", "entities", "blocks", "bottleneck",
+            "skills_index", "learned_skills", "queries", "voice", "map",
+            "brain_full", "activity_full", "all"
+    );
+    private static final Set<String> DEFAULT_SNAPSHOT_SECTIONS = Set.of(
+            "core", "scene", "entities", "blocks", "bottleneck",
+            "skills_index", "voice", "map"
+    );
+    private static final int MAX_SNAPSHOT_SECTIONS = 16;
+    private static final int DEFAULT_SNAPSHOT_ACTIVITY_CAP = 16;
+
     JsonObject callWaitForEvent(String sessionId, JsonObject args) throws Exception {
         guard.ensureRuntime();
         CompanionInstance comp = guard.resolveCompanion(sessionId, args, false, runtime.getActiveServer() == null);
@@ -67,14 +80,16 @@ final class McpWorldAndScriptTools {
         JsBrainEngine jb = comp != null ? comp.getJsBrain() : runtime.getJsBrain();
         StateDiffTracker dt = comp != null ? comp.getStateDiffTracker() : standaloneDiffTracker;
 
-        int maxWait = (runtime != null && runtime.getConfig() != null)
-                ? runtime.getConfig().getMcpMaxWaitSec()
-                : 55;
+        MineFriendConfig rootCfg = runtime != null ? runtime.getConfig() : null;
+        int maxWait = rootCfg != null ? rootCfg.getMcpMaxWaitSec() : 55;
+        int pressureBytes = rootCfg != null ? rootCfg.getContextPressureBytes() : 180_000;
+        int pressureWakeups = rootCfg != null ? rootCfg.getContextPressureWakeups() : 40;
         int requestedTimeoutSec = Math.max(1, McpAuthAndSessionGuard.intArg(args, "timeout_sec", 45));
         int timeoutSec = Math.min(maxWait, requestedTimeoutSec);
         String diffCursor = McpAuthAndSessionGuard.strArg(args, "diff_cursor", "default");
         boolean includeFull = McpAuthAndSessionGuard.boolArg(args, "include_full_snapshot", false);
         boolean includeAudio = McpAuthAndSessionGuard.boolArg(args, "include_audio", true);
+        boolean resync = McpAuthAndSessionGuard.boolArg(args, "resync", false);
         Set<String> filter = new HashSet<>();
         if (args.has("event_types") && args.get("event_types").isJsonArray()) {
             for (JsonElement el : args.getAsJsonArray("event_types")) {
@@ -85,10 +100,13 @@ final class McpWorldAndScriptTools {
             }
         }
 
+        boolean immediateResync = resync && (dt == null || !dt.isResyncCooldownActive(diffCursor, RESYNC_COOLDOWN_MS));
+        long waitTimeoutMs = immediateResync ? 0L : timeoutSec * 1000L;
+
         EventBusQueue.WaitBatchResult waitResult = null;
         if (comp != null) comp.enterWaitForEvent(diffCursor);
         try {
-            waitResult = eb.waitForEventsBatchDetailed(diffCursor, timeoutSec * 1000L, filter);
+            waitResult = eb.waitForEventsBatchDetailed(diffCursor, waitTimeoutMs, filter);
         } finally {
             boolean supersededNow = waitResult != null && waitResult.superseded();
             boolean hadRealEvents = waitResult != null && !supersededNow && !waitResult.events().isEmpty();
@@ -112,6 +130,15 @@ final class McpWorldAndScriptTools {
             supPayload.add("events", new JsonArray());
             return McpAuthAndSessionGuard.toolTextSuccess(supPayload);
         }
+        int cursorEpoch;
+        if (dt != null) {
+            boolean doResync = resync && (immediateResync || !dt.hasBaseline(diffCursor));
+            cursorEpoch = doResync ? dt.resyncCursor(diffCursor) : dt.getCursorEpoch(diffCursor);
+        } else {
+            cursorEpoch = 1;
+        }
+        boolean needsInitialFullContext = resync || (dt != null && !dt.hasBaseline(diffCursor));
+
         List<String> activities = eb.drainActivityLogForCursor(diffCursor);
 
         JsonObject payload = new JsonObject();
@@ -120,6 +147,13 @@ final class McpWorldAndScriptTools {
         }
         payload.addProperty("timed_out", batch.isEmpty());
         payload.addProperty("event_count", batch.size());
+        if (resync) {
+            payload.addProperty("resynced", true);
+            payload.addProperty("cursor_epoch", cursorEpoch);
+            if (!immediateResync) {
+                payload.addProperty("resync_cooldown_applied", true);
+            }
+        }
         if (morePending) {
             payload.addProperty("more_pending", true);
         }
@@ -150,7 +184,7 @@ final class McpWorldAndScriptTools {
         }
 
         JsonObject snap = null;
-        boolean needSceneNow = includeFull || !batch.isEmpty();
+        boolean needSceneNow = includeFull || needsInitialFullContext || !batch.isEmpty();
         try {
             snap = runtime.buildCurrentWorldSnapshot(comp, 20, includeFull ? 8 : 0, needSceneNow);
         } catch (Throwable ignored) {
@@ -175,7 +209,8 @@ final class McpWorldAndScriptTools {
                 st != null ? st.getActiveGoalText() : "",
                 learnedIds,
                 actionTelemetry,
-                jb == null || jb.isBrainEnabled()
+                jb == null || jb.isBrainEnabled(),
+                cursorEpoch
         );
         boolean hasDiffChanges = diff != null && diff.has("has_changes") && diff.get("has_changes").getAsBoolean();
         boolean firstSnapshot = diff != null && diff.has("first_snapshot") && diff.get("first_snapshot").getAsBoolean();
@@ -191,7 +226,8 @@ final class McpWorldAndScriptTools {
                 break;
             }
         }
-        boolean cheapIdleTimeout = !includeFull && batch.isEmpty() && !hasDiffChanges && actArr.isEmpty()
+        boolean cheapIdleTimeout = !includeFull && !resync && !needsInitialFullContext
+                && batch.isEmpty() && !hasDiffChanges && actArr.isEmpty()
                 && !morePending && droppedSinceLastWait == 0 && !hasSignificantFiltered
                 && !firstSnapshot && !snapUnavailable && !hasActiveTaskMotion;
         if (cheapIdleTimeout) {
@@ -213,18 +249,20 @@ final class McpWorldAndScriptTools {
             // without ever breaking cheapIdleTimeout by itself.
             if (comp != null && comp.hasLivingCompanion() && runtime != null && dt != null) {
                 var bot = comp.getCompanion();
-                long prevActionSeq = dt.getMaxFriendActionSeq(diffCursor);
-                var actSnap = runtime.getPlayerActionFeed().snapshotForCompanion(
-                        bot.getUUID(),
-                        bot.serverLevel().dimension().location().toString(),
-                        bot.getX(), bot.getY(), bot.getZ(),
-                        prevActionSeq, 30, 24.0, 6, null
-                );
-                if (!actSnap.entries().isEmpty() && diff != null) {
-                    JsonArray fra = new JsonArray();
-                    for (JsonObject eo : actSnap.entries()) fra.add(eo);
-                    diff.add("friend_recent_actions", fra);
-                    dt.advanceFriendActionSeq(diffCursor, actSnap.maxSeq());
+                if (bot != null) {
+                    long prevActionSeq = dt.getMaxFriendActionSeq(diffCursor);
+                    var actSnap = runtime.getPlayerActionFeed().snapshotForCompanion(
+                            bot.getUUID(),
+                            bot.serverLevel().dimension().location().toString(),
+                            bot.getX(), bot.getY(), bot.getZ(),
+                            prevActionSeq, 30, 24.0, 6, null
+                    );
+                    if (!actSnap.entries().isEmpty() && diff != null) {
+                        JsonArray fra = new JsonArray();
+                        for (JsonObject eo : actSnap.entries()) fra.add(eo);
+                        diff.add("friend_recent_actions", fra);
+                        dt.advanceFriendActionSeq(diffCursor, cursorEpoch, actSnap.maxSeq());
+                    }
                 }
             }
             payload.add("recent_activity_log", actArr);
@@ -234,16 +272,18 @@ final class McpWorldAndScriptTools {
                 if (st != null) {
                     JsonObject fullB = guard.buildEnrichedBottleneck(st, jb, 10, extractActivePlayerNames(snap, batch));
                     payload.add("cognitive_bottleneck", fullB);
-                    if (dt != null && jb != null) {
-                        String sn = jb.getCompactSkillsIndexHash();
-                        JsonObject apObj = jb.getActiveParamsObject();
-                        dt.recordSentHashes(diffCursor, sn, apObj != null ? apObj.toString() : "{}");
+                    if (dt != null) {
+                        recordBottleneckSentState(dt, diffCursor, cursorEpoch, fullB);
+                        if (jb != null) {
+                            JsonObject apObj = jb.getActiveParamsObject();
+                            dt.recordSentHashes(diffCursor, cursorEpoch, null, apObj != null ? apObj.toString() : "{}");
+                        }
                     }
                 }
                 if (dt != null && !sceneSig.isEmpty()) {
-                    dt.recordSentSceneSig(diffCursor, sceneSig);
+                    dt.recordSentSceneSig(diffCursor, cursorEpoch, sceneSig);
                     String secKey = extractSceneSectorKey(snap);
-                    if (!secKey.isEmpty()) dt.recordSentSceneSectorKey(diffCursor, secKey);
+                    if (!secKey.isEmpty()) dt.recordSentSceneSectorKey(diffCursor, cursorEpoch, secKey);
                 }
                 if (snap != null) {
                     if (jb != null) {
@@ -251,28 +291,33 @@ final class McpWorldAndScriptTools {
                     }
                     payload.add("world_snapshot", snap);
                 }
-            } else if (batch.isEmpty()) {
+            } else if (batch.isEmpty() && !needsInitialFullContext) {
                 JsonObject statusSum = buildCompactStatusSummary(snap, comp, st, jb);
                 String curSecKey = extractSceneSectorKey(snap);
                 if (dt != null && !curSecKey.isEmpty() && !curSecKey.equals(dt.getLastSceneSectorKey(diffCursor))) {
                     var scRes = runtime.buildSceneOnMainThread(comp);
                     if (scRes != null) {
-                        if (dt.shouldEmitScene(diffCursor, scRes.signature())) {
+                        if (dt.shouldEmitScene(diffCursor, cursorEpoch, scRes.signature())) {
                             statusSum.add("scene", scRes.scene());
                         }
-                        dt.recordSentSceneSectorKey(diffCursor, curSecKey);
+                        dt.recordSentSceneSectorKey(diffCursor, cursorEpoch, curSecKey);
                     }
                 }
                 payload.add("status_summary", statusSum);
             } else {
                 if (st != null) {
-                    payload.add("cognitive_bottleneck", buildCompactBottleneck(st, jb, snap, batch, 6, dt, diffCursor));
+                    payload.add("cognitive_bottleneck",
+                            buildCompactBottleneck(st, jb, snap, batch, 6, dt, diffCursor, cursorEpoch));
                 }
-                payload.add("world_summary", buildCompactWorldSummary(snap, sceneSig, jb, dt, diffCursor));
+                boolean selfAppeared = diff != null && diff.has("self_appeared") && diff.get("self_appeared").getAsBoolean();
+                payload.add("world_summary",
+                        buildCompactWorldSummary(snap, sceneSig, jb, dt, diffCursor, cursorEpoch, needsInitialFullContext || selfAppeared));
             }
         }
 
         JsonArray content = new JsonArray();
+        int audioBlockCount = 0;
+        long audioBase64Bytes = 0L;
         if (includeAudio && !batch.isEmpty()) {
             java.util.List<GameEvent> audioEvents = new java.util.ArrayList<>();
             for (GameEvent ev : batch) {
@@ -281,16 +326,31 @@ final class McpWorldAndScriptTools {
             int audioStart = Math.max(0, audioEvents.size() - 2);
             for (int i = audioStart; i < audioEvents.size(); i++) {
                 GameEvent ev = audioEvents.get(i);
+                String b64 = ev.getAudioBase64();
+                audioBlockCount++;
+                audioBase64Bytes += b64 != null ? b64.length() : 0L;
                 JsonObject audioBlock = new JsonObject();
                 audioBlock.addProperty("type", "audio");
-                audioBlock.addProperty("data", ev.getAudioBase64());
+                audioBlock.addProperty("data", b64);
                 audioBlock.addProperty("mimeType", ev.getAudioMimeType());
                 content.add(audioBlock);
             }
         }
+        String payloadText = McpAuthAndSessionGuard.GSON.toJson(payload);
+        if (dt != null) {
+            long textBytes = payloadText.getBytes(StandardCharsets.UTF_8).length;
+            JsonObject pressure = dt.recordWaitDeliveryAndCheckPressure(
+                    diffCursor, cursorEpoch, textBytes, audioBlockCount, audioBase64Bytes,
+                    cheapIdleTimeout, pressureBytes, pressureWakeups
+            );
+            if (pressure != null) {
+                payload.add("context_pressure", pressure);
+                payloadText = McpAuthAndSessionGuard.GSON.toJson(payload);
+            }
+        }
         JsonObject textBlock = new JsonObject();
         textBlock.addProperty("type", "text");
-        textBlock.addProperty("text", McpAuthAndSessionGuard.GSON.toJson(payload));
+        textBlock.addProperty("text", payloadText);
         content.add(textBlock);
 
         JsonObject res = new JsonObject();
@@ -305,34 +365,195 @@ final class McpWorldAndScriptTools {
         AgentStateService st = comp != null ? comp.getAgentState() : runtime.getAgentState();
         JsBrainEngine jb = comp != null ? comp.getJsBrain() : runtime.getJsBrain();
         EventBusQueue eb = comp != null ? comp.getEventBus() : runtime.getEventBus();
+        StateDiffTracker dt = comp != null ? comp.getStateDiffTracker() : standaloneDiffTracker;
 
-        int entityRad = McpAuthAndSessionGuard.intArg(args, "entity_radius", 24);
-        int blockRad = McpAuthAndSessionGuard.intArg(args, "block_radius", 10);
-        JsonObject snap = runtime.buildCurrentWorldSnapshot(comp, entityRad, blockRad, true);
-        if (snap != null) {
+        boolean hasExplicitSections = args.has("sections") && !args.get("sections").isJsonNull();
+        Set<String> activeSections = new HashSet<>();
+        if (hasExplicitSections) {
+            if (!args.get("sections").isJsonArray()) {
+                return McpAuthAndSessionGuard.toolError("sections must be an array of section names.");
+            }
+            JsonArray secArr = args.getAsJsonArray("sections");
+            if (secArr.size() > MAX_SNAPSHOT_SECTIONS) {
+                return McpAuthAndSessionGuard.toolError("sections cannot contain more than " + MAX_SNAPSHOT_SECTIONS + " items.");
+            }
+            for (JsonElement el : secArr) {
+                if (el == null || !el.isJsonPrimitive()) {
+                    return McpAuthAndSessionGuard.toolError("Each item in sections must be a string.");
+                }
+                String name = el.getAsString().trim().toLowerCase(java.util.Locale.ROOT);
+                if (!ALLOWED_SNAPSHOT_SECTIONS.contains(name)) {
+                    return McpAuthAndSessionGuard.toolError("Unknown snapshot section: '" + name + "'. Allowed: " + ALLOWED_SNAPSHOT_SECTIONS);
+                }
+                activeSections.add(name);
+            }
+            if (activeSections.isEmpty()) {
+                activeSections.addAll(DEFAULT_SNAPSHOT_SECTIONS);
+            }
+        } else {
+            activeSections.addAll(DEFAULT_SNAPSHOT_SECTIONS);
+        }
+        boolean wantAll = activeSections.contains("all");
+        boolean wantsCore = wantAll || activeSections.contains("core");
+        boolean wantsScene = wantAll || activeSections.contains("scene");
+        boolean wantsEntities = wantAll || activeSections.contains("entities");
+        boolean wantsBlocks = wantAll || activeSections.contains("blocks");
+        boolean wantsBottleneck = wantAll || activeSections.contains("bottleneck");
+        boolean wantsSkillsIndex = wantAll || activeSections.contains("skills_index");
+        boolean wantsLearnedSkills = wantAll || activeSections.contains("learned_skills");
+        boolean wantsQueries = wantAll || activeSections.contains("queries");
+        boolean wantsVoice = wantAll || activeSections.contains("voice");
+        boolean wantsMap = wantAll || activeSections.contains("map");
+        boolean wantsBrainFull = wantAll || activeSections.contains("brain_full");
+        boolean wantsActivityFull = wantAll || activeSections.contains("activity_full");
+
+        String diffCursor = McpAuthAndSessionGuard.strArg(args, "diff_cursor", "").trim();
+        boolean hasCursor = !diffCursor.isEmpty();
+        boolean resync = hasCursor && McpAuthAndSessionGuard.boolArg(args, "resync", false);
+
+        boolean needWorldBuild = wantsCore || wantsScene || wantsEntities || wantsBlocks;
+        int entityRad = wantsEntities ? McpAuthAndSessionGuard.intArg(args, "entity_radius", 24) : 4;
+        int blockRad = wantsBlocks ? McpAuthAndSessionGuard.intArg(args, "block_radius", 10) : 0;
+
+        JsonObject snap = null;
+        if (needWorldBuild) {
+            snap = runtime.buildCurrentWorldSnapshot(comp, entityRad, blockRad, wantsScene);
+        }
+        if (snap == null) {
+            snap = new JsonObject();
+        }
+        String sceneSig = "";
+        if (snap.has("_scene_sig") && snap.get("_scene_sig").isJsonPrimitive()) {
+            sceneSig = snap.get("_scene_sig").getAsString();
             snap.remove("_scene_sig");
         }
-        if (jb != null) {
-            snap.add("brain", jb.getStatusJson());
+        boolean snapHadSelf = snap.has("self") && snap.get("self").isJsonObject();
+        String preRemovedSectorKey = extractSceneSectorKey(snap);
+        if (hasExplicitSections && !wantAll) {
+            if (!wantsBlocks) snap.remove("notable_blocks");
+            if (!wantsEntities) snap.remove("nearby_entities");
+            if (!wantsScene) snap.remove("scene");
+            if (!wantsCore) {
+                snap.remove("self");
+                snap.remove("friend");
+                snap.remove("nearby_players");
+                snap.remove("nearby_companions");
+            }
         }
-        if (comp != null) {
+
+        if (jb != null && (wantsCore || wantsBrainFull)) {
+            snap.add("brain", wantsBrainFull ? jb.getStatusJson() : jb.getCompactSnapshotBrainJson());
+        }
+        if (comp != null && wantsCore) {
             var oh = comp.resolveOverheadStatus(runtime.isCompanionSpeaking(comp));
             JsonObject ohJson = new JsonObject();
             ohJson.addProperty("kind", oh.kind());
             ohJson.addProperty("text", oh.text());
             snap.add("overhead_status", ohJson);
         }
-        snap.add("voice", runtime.getVoiceStatusJson(comp));
-        WorldMapService wm = comp != null ? comp.getWorldMap() : runtime.getWorldMap();
-        if (wm != null) {
-            snap.add("world_map_summary", wm.readSummaryJson());
+        if (wantsVoice) {
+            snap.add("voice", runtime.getVoiceStatusJson(comp));
         }
-        if (st != null) {
-            JsonObject bottleneck = guard.buildEnrichedBottleneck(st, jb, 8, extractNearbyPlayerNames(snap));
-            snap.add("cognitive_bottleneck", bottleneck);
+        if (wantsMap) {
+            WorldMapService wm = comp != null ? comp.getWorldMap() : runtime.getWorldMap();
+            if (wm != null) {
+                snap.add("world_map_summary", wm.readSummaryJson());
+            }
         }
-        snap.add("recent_activity_log", eb.peekActivityLogJson());
-        return McpAuthAndSessionGuard.toolTextSuccess(snap);
+        if (wantsQueries && jb != null) {
+            snap.add("queries", jb.buildQueriesCatalogJson());
+        }
+        JsonObject emittedBottleneck = null;
+        String emittedSkillsHash = null;
+        if (st != null && wantsBottleneck) {
+            int stmCap = wantAll ? 10 : 6;
+            emittedBottleneck = st.buildCognitiveBottleneckJson(stmCap, extractNearbyPlayerNames(snap));
+            if (wantsLearnedSkills && jb != null) {
+                emittedBottleneck.add("learned_skills", jb.buildLearnedSkillsCatalogJson());
+            } else if (wantsSkillsIndex && jb != null) {
+                JsonArray idx = jb.buildCompactSkillsIndexJson();
+                emittedBottleneck.add("skills_index", idx);
+                emittedSkillsHash = idx.toString();
+            }
+            snap.add("cognitive_bottleneck", emittedBottleneck);
+        } else if ((wantsLearnedSkills || wantsSkillsIndex) && jb != null) {
+            if (wantsLearnedSkills) {
+                snap.add("learned_skills", jb.buildLearnedSkillsCatalogJson());
+            } else {
+                JsonArray idx = jb.buildCompactSkillsIndexJson();
+                snap.add("skills_index", idx);
+                emittedSkillsHash = idx.toString();
+            }
+        }
+        if (eb != null && (wantsCore || wantsActivityFull)) {
+            JsonArray fullAct = eb.peekActivityLogJson();
+            if (wantsActivityFull || fullAct == null || fullAct.size() <= DEFAULT_SNAPSHOT_ACTIVITY_CAP) {
+                snap.add("recent_activity_log", fullAct != null ? fullAct : new JsonArray());
+            } else {
+                JsonArray capped = new JsonArray();
+                int start = fullAct.size() - DEFAULT_SNAPSHOT_ACTIVITY_CAP;
+                for (int i = start; i < fullAct.size(); i++) {
+                    capped.add(fullAct.get(i));
+                }
+                snap.add("recent_activity_log", capped);
+            }
+        }
+
+        int cursorEpoch = 0;
+        if (hasCursor && dt != null) {
+            cursorEpoch = resync ? dt.resyncCursor(diffCursor) : dt.getCursorEpoch(diffCursor);
+            snap.addProperty("cursor_epoch", cursorEpoch);
+
+            // Seed Baseline ONLY when core, entities, and live self are present
+            if (wantsCore && wantsEntities && snapHadSelf) {
+                Set<String> learnedIds = McpAuthAndSessionGuard.extractLearnedSkillIds(jb);
+                BotHardwareBridge.ActionTelemetrySnapshot actionTelemetry =
+                        (comp != null && comp.getHardwareBridge() != null)
+                                ? comp.getHardwareBridge().snapshotActionTelemetry()
+                                : null;
+                dt.seedBaseline(
+                        diffCursor,
+                        cursorEpoch,
+                        snap,
+                        comp != null ? comp.getPresenceStatusJson() : null,
+                        jb != null ? jb.getActiveBehaviorName() : "",
+                        jb != null ? jb.getActiveBranchName() : "",
+                        st != null ? st.getActiveGoalText() : "",
+                        learnedIds,
+                        actionTelemetry,
+                        jb == null || jb.isBrainEnabled()
+                );
+            }
+            if (wantsScene && !sceneSig.isEmpty()) {
+                dt.recordSentSceneSig(diffCursor, cursorEpoch, sceneSig);
+                if (!preRemovedSectorKey.isEmpty()) dt.recordSentSceneSectorKey(diffCursor, cursorEpoch, preRemovedSectorKey);
+            }
+            if (emittedBottleneck != null) {
+                recordBottleneckSentState(dt, diffCursor, cursorEpoch, emittedBottleneck);
+            }
+            if (emittedSkillsHash != null) {
+                dt.recordSentHashes(diffCursor, cursorEpoch, emittedSkillsHash, null);
+            }
+            if (jb != null && snap.has("brain") && snap.get("brain").isJsonObject()
+                    && snap.getAsJsonObject("brain").has("active_params")) {
+                JsonObject apObj = jb.getActiveParamsObject();
+                dt.recordSentHashes(diffCursor, cursorEpoch, null, apObj != null ? apObj.toString() : "{}");
+            }
+        }
+
+        String snapText = McpAuthAndSessionGuard.GSON.toJson(snap);
+        if (hasCursor && dt != null) {
+            dt.recordBytesOnly(diffCursor, cursorEpoch, snapText.getBytes(StandardCharsets.UTF_8).length);
+        }
+        JsonArray content = new JsonArray();
+        JsonObject block = new JsonObject();
+        block.addProperty("type", "text");
+        block.addProperty("text", snapText);
+        content.add(block);
+        JsonObject res = new JsonObject();
+        res.add("content", content);
+        res.addProperty("isError", false);
+        return res;
     }
 
     JsonObject callQueryWorld(String sessionId, JsonObject args) throws Exception {
@@ -632,10 +853,7 @@ final class McpWorldAndScriptTools {
                 && compWs != null && Files.exists(compWs.resolve("behaviors/kernel.js"))) {
             JsonObject existingParams = null;
             try {
-                JsonObject status = jb.getStatusJson();
-                if (status.has("active_params") && status.get("active_params").isJsonObject()) {
-                    existingParams = status.getAsJsonObject("active_params");
-                }
+                existingParams = jb.getActiveParamsObject();
             } catch (Exception ignored) {
             }
             jb.activateBehavior("behaviors/kernel", false, existingParams);
@@ -1164,26 +1382,147 @@ final class McpWorldAndScriptTools {
         return McpAuthAndSessionGuard.toolTextSuccess(result);
     }
 
-    private static String extractSceneSectorKey(JsonObject snap) {
+    private static Double readFiniteNumber(JsonElement el) {
+        if (el == null || !el.isJsonPrimitive() || !el.getAsJsonPrimitive().isNumber()) return null;
+        double d = el.getAsDouble();
+        return Double.isFinite(d) ? d : null;
+    }
+
+    static String extractSceneSectorKey(JsonObject snap) {
         if (snap == null || !snap.has("self") || !snap.get("self").isJsonObject()) return "";
         JsonObject self = snap.getAsJsonObject("self");
-        if (!self.has("pos") || !self.get("pos").isJsonArray()) return "";
-        JsonArray pos = self.getAsJsonArray("pos");
-        if (pos.size() < 3) return "";
-        int sx = ((int) Math.floor(pos.get(0).getAsDouble())) >> 4;
-        int sy = ((int) Math.floor(pos.get(1).getAsDouble())) >> 4;
-        int sz = ((int) Math.floor(pos.get(2).getAsDouble())) >> 4;
+        if (!self.has("pos")) return "";
+        JsonElement posEl = self.get("pos");
+        Double px;
+        Double py;
+        Double pz;
+        if (posEl.isJsonObject()) {
+            JsonObject posObj = posEl.getAsJsonObject();
+            px = readFiniteNumber(posObj.get("x"));
+            py = readFiniteNumber(posObj.get("y"));
+            pz = readFiniteNumber(posObj.get("z"));
+        } else if (posEl.isJsonArray()) {
+            JsonArray pos = posEl.getAsJsonArray();
+            if (pos.size() < 3) return "";
+            px = readFiniteNumber(pos.get(0));
+            py = readFiniteNumber(pos.get(1));
+            pz = readFiniteNumber(pos.get(2));
+        } else {
+            return "";
+        }
+        if (px == null || py == null || pz == null) return "";
+        int sx = ((int) Math.floor(px)) >> 4;
+        int sy = ((int) Math.floor(py)) >> 4;
+        int sz = ((int) Math.floor(pz)) >> 4;
         String dim = snap.has("dimension") && snap.get("dimension").isJsonPrimitive() ? snap.get("dimension").getAsString() : "";
         String biome = snap.has("biome") && snap.get("biome").isJsonPrimitive() ? snap.get("biome").getAsString() : "";
         return dim + "|" + sx + "," + sy + "," + sz + "|" + biome;
     }
 
-    private JsonObject buildCompactBottleneck(AgentStateService st, JsBrainEngine jb, JsonObject snap,
-                                              List<GameEvent> batch, int recentStmCount, StateDiffTracker dt, String diffCursor) {
+    private static void recordBottleneckSentState(StateDiffTracker dt, String diffCursor, int cursorEpoch,
+                                                  JsonObject bottleneck) {
+        if (dt == null || bottleneck == null) return;
+        String persona = bottleneck.has("persona") && bottleneck.get("persona").isJsonPrimitive()
+                ? bottleneck.get("persona").getAsString() : "";
+        if (!persona.isEmpty()) {
+            dt.recordSentPersona(diffCursor, cursorEpoch, persona);
+        }
+        if (bottleneck.has("recalled_ltm") && bottleneck.get("recalled_ltm").isJsonArray()) {
+            JsonArray r = bottleneck.getAsJsonArray("recalled_ltm");
+            if (!r.isEmpty()) {
+                dt.recordSentRecalledLtm(diffCursor, cursorEpoch, r.toString());
+            }
+        }
+        if (bottleneck.has("session_summary") && bottleneck.get("session_summary").isJsonPrimitive()) {
+            String sum = bottleneck.get("session_summary").getAsString();
+            if (!sum.isEmpty()) {
+                dt.recordSentSessionSummary(diffCursor, cursorEpoch, sum);
+            }
+        }
+        long maxEmittedStmSeq = 0L;
+        if (bottleneck.has("recent_stm") && bottleneck.get("recent_stm").isJsonArray()) {
+            for (JsonElement el : bottleneck.getAsJsonArray("recent_stm")) {
+                if (el != null && el.isJsonObject()) {
+                    JsonObject ep = el.getAsJsonObject();
+                    if (ep.has("seq") && ep.get("seq").isJsonPrimitive() && ep.get("seq").getAsJsonPrimitive().isNumber()) {
+                        long s = ep.get("seq").getAsLong();
+                        if (s > maxEmittedStmSeq) maxEmittedStmSeq = s;
+                    }
+                }
+            }
+        }
+        if (maxEmittedStmSeq > 0L) {
+            dt.recordSentStmSeq(diffCursor, cursorEpoch, maxEmittedStmSeq);
+        }
+    }
+
+    static JsonObject buildCompactBottleneck(AgentStateService st, JsBrainEngine jb, JsonObject snap,
+                                             List<GameEvent> batch, int recentStmCount, StateDiffTracker dt,
+                                             String diffCursor, int cursorEpoch) {
+        // Lock order: read AgentStateService completely FIRST (releasing its monitor),
+        // then consult/update StateDiffTracker.
         JsonObject b = st.buildCognitiveBottleneckJson(recentStmCount, extractActivePlayerNames(snap, batch));
+        long prevStmSeq = dt != null ? dt.getLastStmSeq(diffCursor) : -1L;
+        AgentStateService.StmSlice stmSlice = st.sliceRecentStm(recentStmCount, prevStmSeq);
+
+        if (dt != null) {
+            // 1. persona — never emit persona_unchanged for empty ""
+            String persona = b.has("persona") && b.get("persona").isJsonPrimitive() ? b.get("persona").getAsString() : "";
+            if (!persona.isEmpty() && !dt.shouldEmitPersona(diffCursor, cursorEpoch, persona)) {
+                b.remove("persona");
+                b.addProperty("persona_unchanged", true);
+            } else if (persona.isEmpty()) {
+                dt.recordSentPersona(diffCursor, cursorEpoch, "");
+            }
+
+            // 2. recalled_ltm — emit [] directly when empty, only emit recalled_ltm_unchanged for non-empty unchanged
+            if (b.has("recalled_ltm") && b.get("recalled_ltm").isJsonArray()) {
+                JsonArray r = b.getAsJsonArray("recalled_ltm");
+                String rJson = r.toString();
+                if (!r.isEmpty() && !dt.shouldEmitRecalledLtm(diffCursor, cursorEpoch, rJson)) {
+                    b.remove("recalled_ltm");
+                    b.addProperty("recalled_ltm_unchanged", true);
+                } else if (r.isEmpty()) {
+                    dt.recordSentRecalledLtm(diffCursor, cursorEpoch, "[]");
+                }
+            }
+
+            // 3. session_summary — omit when empty, only emit session_summary_unchanged for non-empty unchanged
+            if (b.has("session_summary") && b.get("session_summary").isJsonPrimitive()) {
+                String sum = b.get("session_summary").getAsString();
+                if (!sum.isEmpty() && !dt.shouldEmitSessionSummary(diffCursor, cursorEpoch, sum)) {
+                    b.remove("session_summary");
+                    b.addProperty("session_summary_unchanged", true);
+                } else if (sum.isEmpty()) {
+                    b.remove("session_summary");
+                    dt.recordSentSessionSummary(diffCursor, cursorEpoch, "");
+                }
+            } else {
+                dt.recordSentSessionSummary(diffCursor, cursorEpoch, "");
+            }
+
+            // 4. incremental recent_stm by monotonic seq (-1L = unsent cursor)
+            if (prevStmSeq >= 0L && stmSlice.maxAvailableSeq() >= prevStmSeq && stmSlice.episodes().isEmpty()) {
+                b.remove("recent_stm");
+                if (stmSlice.maxAvailableSeq() > 0L) {
+                    b.addProperty("recent_stm_unchanged", true);
+                } else {
+                    b.add("recent_stm", new JsonArray());
+                }
+            } else {
+                b.add("recent_stm", stmSlice.episodes());
+                if (stmSlice.omittedCount() > 0) {
+                    b.addProperty("recent_stm_omitted", stmSlice.omittedCount());
+                }
+            }
+            dt.recordSentStmSeq(diffCursor, cursorEpoch, stmSlice.maxEmittedSeq());
+        } else {
+            b.add("recent_stm", stmSlice.episodes());
+        }
+
         if (jb != null) {
             JsonArray idx = jb.buildCompactSkillsIndexJson();
-            if (dt == null || dt.shouldEmitSkillNames(diffCursor, idx.toString())) {
+            if (dt == null || dt.shouldEmitSkillNames(diffCursor, cursorEpoch, idx.toString())) {
                 b.add("skills_index", idx);
             } else {
                 b.addProperty("skills_index_unchanged", true);
@@ -1245,7 +1584,7 @@ final class McpWorldAndScriptTools {
                 for (String sk : new String[]{
                         "pos", "health", "food", "armor_value", "xp_level", "game_mode", "is_creative", "may_fly", "flying",
                         "on_ground", "height_above_ground", "in_lava", "on_fire",
-                        "is_passenger", "external_container_open", "main_hand_durability", "in_water", "feet_fluid", "under_water", "air_supply",
+                        "is_passenger", "external_container_open", "open_container", "main_hand_durability", "in_water", "feet_fluid", "under_water", "air_supply",
                         "block_light", "sky_light", "active_effects", "last_damage"
                 }) {
                     if (self.has(sk)) s.add(sk, self.get(sk));
@@ -1292,8 +1631,9 @@ final class McpWorldAndScriptTools {
         return s;
     }
 
-    private static JsonObject buildCompactWorldSummary(JsonObject snap, String sceneSig, JsBrainEngine jb,
-                                                       StateDiffTracker dt, String diffCursor) {
+    static JsonObject buildCompactWorldSummary(JsonObject snap, String sceneSig, JsBrainEngine jb,
+                                               StateDiffTracker dt, String diffCursor, int cursorEpoch,
+                                               boolean includeInitialInventory) {
         JsonObject w = new JsonObject();
         if (snap != null) {
             for (String k : new String[]{
@@ -1304,11 +1644,11 @@ final class McpWorldAndScriptTools {
                 if (snap.has(k)) w.add(k, snap.get(k));
             }
             if (snap.has("scene") && snap.get("scene").isJsonObject()) {
-                if (dt == null || sceneSig == null || sceneSig.isEmpty() || dt.shouldEmitScene(diffCursor, sceneSig)) {
+                if (dt == null || sceneSig == null || sceneSig.isEmpty() || dt.shouldEmitScene(diffCursor, cursorEpoch, sceneSig)) {
                     w.add("scene", snap.get("scene"));
                     if (dt != null) {
                         String secKey = extractSceneSectorKey(snap);
-                        if (!secKey.isEmpty()) dt.recordSentSceneSectorKey(diffCursor, secKey);
+                        if (!secKey.isEmpty()) dt.recordSentSceneSectorKey(diffCursor, cursorEpoch, secKey);
                     }
                 } else {
                     w.addProperty("scene_unchanged", true);
@@ -1325,6 +1665,13 @@ final class McpWorldAndScriptTools {
                         "active_effects", "last_damage"
                 }) {
                     if (srcSelf.has(sk)) compactSelf.add(sk, srcSelf.get(sk));
+                }
+                if (srcSelf.has("external_container_open") && srcSelf.get("external_container_open").getAsBoolean()
+                        && srcSelf.has("open_container")) {
+                    compactSelf.add("open_container", srcSelf.get("open_container"));
+                }
+                if (includeInitialInventory && srcSelf.has("inventory_totals")) {
+                    compactSelf.add("inventory_totals", srcSelf.get("inventory_totals"));
                 }
                 w.add("self", compactSelf);
             }
@@ -1369,7 +1716,7 @@ final class McpWorldAndScriptTools {
             JsonObject ap = jb.getActiveParamsObject();
             if (ap != null) {
                 String apStr = ap.toString();
-                if (dt == null || dt.shouldEmitActiveParams(diffCursor, apStr)) {
+                if (dt == null || dt.shouldEmitActiveParams(diffCursor, cursorEpoch, apStr)) {
                     if (apStr.length() <= 1024) {
                         w.add("active_params", ap);
                     } else {

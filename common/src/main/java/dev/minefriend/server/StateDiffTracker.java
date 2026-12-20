@@ -5,8 +5,11 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import dev.minefriend.brain.BotHardwareBridge;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -16,12 +19,37 @@ import java.util.Set;
 import java.util.TreeSet;
 
 /**
- * Tracks per-cursor baselines and computes compact {@code state_diff} deltas
- * between consecutive {@code wait_for_event} wakeups.
+ * Tracks per-cursor baselines, dedup digests, epoch, and context-pressure counters
+ * in a single LRU-bounded {@link CursorState} map across {@code wait_for_event} wakeups.
  */
 public final class StateDiffTracker {
     private static final int MAX_CURSORS = 64;
+    private static final int MAX_CURSOR_KEY_LEN = 64;
     private static final int MAX_NOTABLE_PER_DIFF = 16;
+    private static final long AUDIO_PROXY_MAX_BYTES_PER_BLOCK = 8_000L;
+    private static final long PRESSURE_REEMIT_BYTES = 50_000L;
+    private static final int PRESSURE_REEMIT_WAKEUPS = 15;
+
+    private static final class CursorState {
+        int cursorEpoch = 1;
+        long lastResyncMs = 0L;
+        Baseline baseline = null;
+        String lastSkillsIndexDigest = null;
+        String lastActiveParamsDigest = null;
+        String lastSceneSig = null;
+        String lastSceneSectorKey = "";
+        String lastPersonaDigest = null;
+        String lastRecalledLtmDigest = null;
+        String lastSessionSummaryDigest = null;
+        long lastStmSeq = -1L;
+        long maxFriendActionSeq = 0L;
+        long bytesSent = 0L;
+        int wakeups = 0;
+        int idleTimeouts = 0;
+        boolean pressureSignaled = false;
+        long lastPressureBytes = 0L;
+        int lastPressureWeightedWakeups = 0;
+    }
 
     private static final class Baseline {
         final long timestampMs;
@@ -216,116 +244,361 @@ public final class StateDiffTracker {
         }
     }
 
-    private final Map<String, Baseline> baselines = new LinkedHashMap<>(16, 0.75f, true) {
+    private final Object lock = new Object();
+    private final Map<String, CursorState> cursors = new LinkedHashMap<>(16, 0.75f, true) {
         @Override
-        protected boolean removeEldestEntry(Map.Entry<String, Baseline> eldest) {
-            return size() > MAX_CURSORS;
-        }
-    };
-    private final Map<String, String> lastSkillNamesHashes = new LinkedHashMap<>(16, 0.75f, true) {
-        @Override
-        protected boolean removeEldestEntry(Map.Entry<String, String> eldest) {
-            return size() > MAX_CURSORS;
-        }
-    };
-    private final Map<String, String> lastActiveParamsHashes = new LinkedHashMap<>(16, 0.75f, true) {
-        @Override
-        protected boolean removeEldestEntry(Map.Entry<String, String> eldest) {
-            return size() > MAX_CURSORS;
-        }
-    };
-    private final Map<String, Long> maxFriendActionSeqByCursor = new LinkedHashMap<>(16, 0.75f, true) {
-        @Override
-        protected boolean removeEldestEntry(Map.Entry<String, Long> eldest) {
-            return size() > MAX_CURSORS;
-        }
-    };
-    private final Map<String, String> lastSceneSigByCursor = new LinkedHashMap<>(16, 0.75f, true) {
-        @Override
-        protected boolean removeEldestEntry(Map.Entry<String, String> eldest) {
-            return size() > MAX_CURSORS;
-        }
-    };
-    private final Map<String, String> lastSceneSectorKeyByCursor = new LinkedHashMap<>(16, 0.75f, true) {
-        @Override
-        protected boolean removeEldestEntry(Map.Entry<String, String> eldest) {
+        protected boolean removeEldestEntry(Map.Entry<String, CursorState> eldest) {
             return size() > MAX_CURSORS;
         }
     };
 
+    private static String normalizeCursor(String rawCursor) {
+        if (rawCursor == null || rawCursor.isBlank()) return "default";
+        String c = rawCursor.trim();
+        if (c.length() <= MAX_CURSOR_KEY_LEN) return c;
+        String suffix = sha256Hex(c).substring(0, 12);
+        return c.substring(0, MAX_CURSOR_KEY_LEN - 13) + ":" + suffix;
+    }
+
+    private CursorState getOrCreateLocked(String rawCursor) {
+        String key = normalizeCursor(rawCursor);
+        CursorState cs = cursors.get(key);
+        if (cs == null) {
+            cs = new CursorState();
+            cursors.put(key, cs);
+        }
+        return cs;
+    }
+
+    private static boolean epochMatches(CursorState cs, int expectedEpoch) {
+        return expectedEpoch <= 0 || cs.cursorEpoch == expectedEpoch;
+    }
+
+    public static String sha256Hex(String value) {
+        if (value == null) return "";
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] digest = md.digest(value.getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(digest);
+        } catch (Exception e) {
+            return Integer.toHexString(value.hashCode()) + ":" + value.length();
+        }
+    }
+
+    public int getCursorEpoch(String rawCursor) {
+        synchronized (lock) {
+            CursorState cs = cursors.get(normalizeCursor(rawCursor));
+            return cs != null ? cs.cursorEpoch : 1;
+        }
+    }
+
+    public boolean hasBaseline(String rawCursor) {
+        synchronized (lock) {
+            CursorState cs = cursors.get(normalizeCursor(rawCursor));
+            return cs != null && cs.baseline != null;
+        }
+    }
+
+    public boolean isResyncCooldownActive(String rawCursor, long cooldownMs) {
+        if (cooldownMs <= 0L) return false;
+        synchronized (lock) {
+            CursorState cs = cursors.get(normalizeCursor(rawCursor));
+            return cs != null && cs.lastResyncMs > 0L && (System.currentTimeMillis() - cs.lastResyncMs) < cooldownMs;
+        }
+    }
+
+    public int resyncCursor(String rawCursor) {
+        synchronized (lock) {
+            CursorState cs = getOrCreateLocked(rawCursor);
+            cs.cursorEpoch++;
+            cs.lastResyncMs = System.currentTimeMillis();
+            cs.baseline = null;
+            cs.lastSkillsIndexDigest = null;
+            cs.lastActiveParamsDigest = null;
+            cs.lastSceneSig = null;
+            cs.lastSceneSectorKey = "";
+            cs.lastPersonaDigest = null;
+            cs.lastRecalledLtmDigest = null;
+            cs.lastSessionSummaryDigest = null;
+            cs.lastStmSeq = -1L;
+            cs.maxFriendActionSeq = 0L;
+            cs.bytesSent = 0L;
+            cs.wakeups = 0;
+            cs.idleTimeouts = 0;
+            cs.pressureSignaled = false;
+            cs.lastPressureBytes = 0L;
+            cs.lastPressureWeightedWakeups = 0;
+            return cs.cursorEpoch;
+        }
+    }
+
     public boolean shouldEmitScene(String rawCursor, String signature) {
+        return shouldEmitScene(rawCursor, 0, signature);
+    }
+
+    public boolean shouldEmitScene(String rawCursor, int expectedEpoch, String signature) {
         if (signature == null || signature.isEmpty()) return false;
-        String cursor = (rawCursor == null || rawCursor.isBlank()) ? "default" : rawCursor.trim();
-        synchronized (baselines) {
-            String prev = lastSceneSigByCursor.put(cursor, signature);
-            return !Objects.equals(prev, signature);
+        String digest = sha256Hex(signature);
+        synchronized (lock) {
+            CursorState cs = getOrCreateLocked(rawCursor);
+            if (!epochMatches(cs, expectedEpoch)) return false;
+            String prev = cs.lastSceneSig;
+            cs.lastSceneSig = digest;
+            return !Objects.equals(prev, digest);
         }
     }
 
     public void recordSentSceneSig(String rawCursor, String signature) {
+        recordSentSceneSig(rawCursor, 0, signature);
+    }
+
+    public void recordSentSceneSig(String rawCursor, int expectedEpoch, String signature) {
         if (signature == null || signature.isEmpty()) return;
-        String cursor = (rawCursor == null || rawCursor.isBlank()) ? "default" : rawCursor.trim();
-        synchronized (baselines) {
-            lastSceneSigByCursor.put(cursor, signature);
+        String digest = sha256Hex(signature);
+        synchronized (lock) {
+            CursorState cs = getOrCreateLocked(rawCursor);
+            if (!epochMatches(cs, expectedEpoch)) return;
+            cs.lastSceneSig = digest;
         }
     }
 
     public String getLastSceneSectorKey(String rawCursor) {
-        String cursor = (rawCursor == null || rawCursor.isBlank()) ? "default" : rawCursor.trim();
-        synchronized (baselines) {
-            return lastSceneSectorKeyByCursor.getOrDefault(cursor, "");
+        synchronized (lock) {
+            CursorState cs = cursors.get(normalizeCursor(rawCursor));
+            return cs != null ? cs.lastSceneSectorKey : "";
         }
     }
 
     public void recordSentSceneSectorKey(String rawCursor, String sectorKey) {
+        recordSentSceneSectorKey(rawCursor, 0, sectorKey);
+    }
+
+    public void recordSentSceneSectorKey(String rawCursor, int expectedEpoch, String sectorKey) {
         if (sectorKey == null || sectorKey.isEmpty()) return;
-        String cursor = (rawCursor == null || rawCursor.isBlank()) ? "default" : rawCursor.trim();
-        synchronized (baselines) {
-            lastSceneSectorKeyByCursor.put(cursor, sectorKey);
+        synchronized (lock) {
+            CursorState cs = getOrCreateLocked(rawCursor);
+            if (!epochMatches(cs, expectedEpoch)) return;
+            cs.lastSceneSectorKey = sectorKey;
         }
     }
 
     public long getMaxFriendActionSeq(String rawCursor) {
-        String cursor = (rawCursor == null || rawCursor.isBlank()) ? "default" : rawCursor.trim();
-        synchronized (baselines) {
-            return maxFriendActionSeqByCursor.getOrDefault(cursor, 0L);
+        synchronized (lock) {
+            CursorState cs = cursors.get(normalizeCursor(rawCursor));
+            return cs != null ? cs.maxFriendActionSeq : 0L;
         }
     }
 
     public void advanceFriendActionSeq(String rawCursor, long seq) {
-        String cursor = (rawCursor == null || rawCursor.isBlank()) ? "default" : rawCursor.trim();
-        synchronized (baselines) {
-            maxFriendActionSeqByCursor.merge(cursor, seq, Math::max);
+        advanceFriendActionSeq(rawCursor, 0, seq);
+    }
+
+    public void advanceFriendActionSeq(String rawCursor, int expectedEpoch, long seq) {
+        synchronized (lock) {
+            CursorState cs = getOrCreateLocked(rawCursor);
+            if (!epochMatches(cs, expectedEpoch)) return;
+            if (seq > cs.maxFriendActionSeq) cs.maxFriendActionSeq = seq;
         }
     }
 
     public boolean shouldEmitSkillNames(String rawCursor, String serialized) {
-        String cursor = (rawCursor == null || rawCursor.isBlank()) ? "default" : rawCursor.trim();
-        String val = serialized == null ? "[]" : serialized;
-        synchronized (baselines) {
-            String prev = lastSkillNamesHashes.put(cursor, val);
-            return !Objects.equals(prev, val);
+        return shouldEmitSkillNames(rawCursor, 0, serialized);
+    }
+
+    public boolean shouldEmitSkillNames(String rawCursor, int expectedEpoch, String serialized) {
+        String digest = sha256Hex(serialized == null ? "[]" : serialized);
+        synchronized (lock) {
+            CursorState cs = getOrCreateLocked(rawCursor);
+            if (!epochMatches(cs, expectedEpoch)) return false;
+            String prev = cs.lastSkillsIndexDigest;
+            cs.lastSkillsIndexDigest = digest;
+            return !Objects.equals(prev, digest);
         }
     }
 
     public boolean shouldEmitActiveParams(String rawCursor, String serialized) {
-        String cursor = (rawCursor == null || rawCursor.isBlank()) ? "default" : rawCursor.trim();
-        String val = serialized == null ? "{}" : serialized;
-        synchronized (baselines) {
-            String prev = lastActiveParamsHashes.put(cursor, val);
-            return !Objects.equals(prev, val);
+        return shouldEmitActiveParams(rawCursor, 0, serialized);
+    }
+
+    public boolean shouldEmitActiveParams(String rawCursor, int expectedEpoch, String serialized) {
+        String digest = sha256Hex(serialized == null ? "{}" : serialized);
+        synchronized (lock) {
+            CursorState cs = getOrCreateLocked(rawCursor);
+            if (!epochMatches(cs, expectedEpoch)) return false;
+            String prev = cs.lastActiveParamsDigest;
+            cs.lastActiveParamsDigest = digest;
+            return !Objects.equals(prev, digest);
         }
     }
 
     public void recordSentHashes(String rawCursor, String skillNamesSerialized, String activeParamsSerialized) {
-        String cursor = (rawCursor == null || rawCursor.isBlank()) ? "default" : rawCursor.trim();
-        synchronized (baselines) {
+        recordSentHashes(rawCursor, 0, skillNamesSerialized, activeParamsSerialized);
+    }
+
+    public void recordSentHashes(String rawCursor, int expectedEpoch, String skillNamesSerialized, String activeParamsSerialized) {
+        synchronized (lock) {
+            CursorState cs = getOrCreateLocked(rawCursor);
+            if (!epochMatches(cs, expectedEpoch)) return;
             if (skillNamesSerialized != null) {
-                lastSkillNamesHashes.put(cursor, skillNamesSerialized);
+                cs.lastSkillsIndexDigest = sha256Hex(skillNamesSerialized);
             }
             if (activeParamsSerialized != null) {
-                lastActiveParamsHashes.put(cursor, activeParamsSerialized);
+                cs.lastActiveParamsDigest = sha256Hex(activeParamsSerialized);
             }
+        }
+    }
+
+    public boolean shouldEmitPersona(String rawCursor, int expectedEpoch, String persona) {
+        String val = persona == null ? "" : persona;
+        String digest = sha256Hex(val);
+        synchronized (lock) {
+            CursorState cs = getOrCreateLocked(rawCursor);
+            if (!epochMatches(cs, expectedEpoch)) return false;
+            String prev = cs.lastPersonaDigest;
+            cs.lastPersonaDigest = digest;
+            return prev == null || !Objects.equals(prev, digest);
+        }
+    }
+
+    public void recordSentPersona(String rawCursor, int expectedEpoch, String persona) {
+        String digest = sha256Hex(persona == null ? "" : persona);
+        synchronized (lock) {
+            CursorState cs = getOrCreateLocked(rawCursor);
+            if (!epochMatches(cs, expectedEpoch)) return;
+            cs.lastPersonaDigest = digest;
+        }
+    }
+
+    public boolean shouldEmitRecalledLtm(String rawCursor, int expectedEpoch, String recalledJson) {
+        String val = recalledJson == null ? "[]" : recalledJson;
+        String digest = sha256Hex(val);
+        synchronized (lock) {
+            CursorState cs = getOrCreateLocked(rawCursor);
+            if (!epochMatches(cs, expectedEpoch)) return false;
+            String prev = cs.lastRecalledLtmDigest;
+            cs.lastRecalledLtmDigest = digest;
+            return prev == null || !Objects.equals(prev, digest);
+        }
+    }
+
+    public void recordSentRecalledLtm(String rawCursor, int expectedEpoch, String recalledJson) {
+        String digest = sha256Hex(recalledJson == null ? "[]" : recalledJson);
+        synchronized (lock) {
+            CursorState cs = getOrCreateLocked(rawCursor);
+            if (!epochMatches(cs, expectedEpoch)) return;
+            cs.lastRecalledLtmDigest = digest;
+        }
+    }
+
+    public boolean shouldEmitSessionSummary(String rawCursor, int expectedEpoch, String summary) {
+        String val = summary == null ? "" : summary;
+        String digest = sha256Hex(val);
+        synchronized (lock) {
+            CursorState cs = getOrCreateLocked(rawCursor);
+            if (!epochMatches(cs, expectedEpoch)) return false;
+            String prev = cs.lastSessionSummaryDigest;
+            cs.lastSessionSummaryDigest = digest;
+            return prev == null || !Objects.equals(prev, digest);
+        }
+    }
+
+    public void recordSentSessionSummary(String rawCursor, int expectedEpoch, String summary) {
+        String digest = sha256Hex(summary == null ? "" : summary);
+        synchronized (lock) {
+            CursorState cs = getOrCreateLocked(rawCursor);
+            if (!epochMatches(cs, expectedEpoch)) return;
+            cs.lastSessionSummaryDigest = digest;
+        }
+    }
+
+    public long getLastStmSeq(String rawCursor) {
+        synchronized (lock) {
+            CursorState cs = cursors.get(normalizeCursor(rawCursor));
+            return cs != null ? cs.lastStmSeq : -1L;
+        }
+    }
+
+    public void recordSentStmSeq(String rawCursor, int expectedEpoch, long seq) {
+        synchronized (lock) {
+            CursorState cs = getOrCreateLocked(rawCursor);
+            if (!epochMatches(cs, expectedEpoch)) return;
+            if (seq > cs.lastStmSeq) {
+                cs.lastStmSeq = seq;
+            }
+        }
+    }
+
+    public void recordBytesOnly(String rawCursor, int expectedEpoch, long bytes) {
+        if (bytes <= 0L) return;
+        synchronized (lock) {
+            CursorState cs = getOrCreateLocked(rawCursor);
+            if (!epochMatches(cs, expectedEpoch)) return;
+            cs.bytesSent += bytes;
+        }
+    }
+
+    public JsonObject recordWaitDeliveryAndCheckPressure(
+            String rawCursor,
+            int expectedEpoch,
+            long textBytes,
+            int audioBlockCount,
+            long audioBase64BytesTotal,
+            boolean isIdleTimeout,
+            int byteThreshold,
+            int wakeupThreshold
+    ) {
+        int effBytes = byteThreshold <= 0 ? 180_000 : byteThreshold;
+        int effWakeups = wakeupThreshold <= 0 ? 40 : wakeupThreshold;
+        synchronized (lock) {
+            CursorState cs = getOrCreateLocked(rawCursor);
+            if (!epochMatches(cs, expectedEpoch)) return null;
+            long audioProxy = audioBlockCount > 0
+                    ? Math.min(Math.max(0L, audioBase64BytesTotal) / 8L, AUDIO_PROXY_MAX_BYTES_PER_BLOCK * audioBlockCount)
+                    : 0L;
+            cs.bytesSent += Math.max(0L, textBytes) + audioProxy;
+            if (isIdleTimeout) {
+                cs.idleTimeouts++;
+            } else {
+                cs.wakeups++;
+            }
+            int weightedWakeups = cs.wakeups + (cs.idleTimeouts / 4);
+            boolean over = cs.bytesSent >= effBytes || weightedWakeups >= effWakeups;
+            if (!over) return null;
+            boolean shouldEmit = !cs.pressureSignaled
+                    || (cs.bytesSent - cs.lastPressureBytes) >= PRESSURE_REEMIT_BYTES
+                    || (weightedWakeups - cs.lastPressureWeightedWakeups) >= PRESSURE_REEMIT_WAKEUPS;
+            if (!shouldEmit) return null;
+            cs.pressureSignaled = true;
+            cs.lastPressureBytes = cs.bytesSent;
+            cs.lastPressureWeightedWakeups = weightedWakeups;
+            JsonObject p = new JsonObject();
+            p.addProperty("level", "rotate_recommended");
+            p.addProperty("cursor_epoch", cs.cursorEpoch);
+            p.addProperty("bytes_sent", cs.bytesSent);
+            p.addProperty("wakeups", cs.wakeups);
+            p.addProperty("idle_timeouts", cs.idleTimeouts);
+            p.addProperty("hint", "Checkpoint WM/STM/diary after urgent events, rotate & call resync=true (single-agent: consolidate instead of exiting).");
+            return p;
+        }
+    }
+
+    public void seedBaseline(
+            String rawCursor,
+            int expectedEpoch,
+            JsonObject worldSnapshot,
+            JsonObject presenceJson,
+            String activeBehavior,
+            String activeBranch,
+            String goalText,
+            Set<String> learnedSkills,
+            BotHardwareBridge.ActionTelemetrySnapshot telemetry,
+            boolean brainEnabled
+    ) {
+        if (worldSnapshot == null) return;
+        synchronized (lock) {
+            CursorState cs = getOrCreateLocked(rawCursor);
+            if (!epochMatches(cs, expectedEpoch)) return;
+            cs.baseline = captureBaseline(worldSnapshot, presenceJson, activeBehavior, activeBranch, goalText, learnedSkills, telemetry, brainEnabled, cs.baseline);
         }
     }
 
@@ -369,18 +642,57 @@ public final class StateDiffTracker {
             BotHardwareBridge.ActionTelemetrySnapshot telemetry,
             boolean brainEnabled
     ) {
-        String cursor = (rawCursor == null || rawCursor.isBlank()) ? "default" : rawCursor.trim();
+        return computeAndAdvance(
+                rawCursor, worldSnapshot, presenceJson, activeBehavior, activeBranch, goalText,
+                learnedSkills, telemetry, brainEnabled, 0
+        );
+    }
+
+    public JsonObject computeAndAdvance(
+            String rawCursor,
+            JsonObject worldSnapshot,
+            JsonObject presenceJson,
+            String activeBehavior,
+            String activeBranch,
+            String goalText,
+            Set<String> learnedSkills,
+            BotHardwareBridge.ActionTelemetrySnapshot telemetry,
+            boolean brainEnabled,
+            int expectedEpoch
+    ) {
+        String cursor = normalizeCursor(rawCursor);
         Baseline prev;
-        synchronized (baselines) {
-            prev = baselines.get(cursor);
+        int curEpoch;
+        synchronized (lock) {
+            CursorState cs = getOrCreateLocked(cursor);
+            if (!epochMatches(cs, expectedEpoch)) {
+                JsonObject stale = new JsonObject();
+                stale.addProperty("cursor", cursor);
+                stale.addProperty("cursor_epoch", cs.cursorEpoch);
+                stale.addProperty("stale_epoch", true);
+                stale.addProperty("has_changes", false);
+                return stale;
+            }
+            prev = cs.baseline;
+            curEpoch = cs.cursorEpoch;
         }
         Baseline cur = captureBaseline(worldSnapshot, presenceJson, activeBehavior, activeBranch, goalText, learnedSkills, telemetry, brainEnabled, prev);
 
         JsonObject out = new JsonObject();
         out.addProperty("cursor", cursor);
+        out.addProperty("cursor_epoch", curEpoch);
         if (prev == null) {
-            synchronized (baselines) {
-                baselines.put(cursor, cur);
+            if (worldSnapshot == null) {
+                out.addProperty("snapshot_unavailable", true);
+                out.addProperty("first_snapshot", true);
+                out.addProperty("has_changes", false);
+                return out;
+            }
+            synchronized (lock) {
+                CursorState cs = getOrCreateLocked(cursor);
+                if (epochMatches(cs, expectedEpoch)) {
+                    cs.baseline = cur;
+                }
             }
             out.addProperty("first_snapshot", true);
             out.addProperty("has_changes", false);
@@ -422,6 +734,11 @@ public final class StateDiffTracker {
             bc.addProperty("from", prev.biome);
             bc.addProperty("to", cur.biome);
             out.add("biome_changed", bc);
+            hasChanges = true;
+        }
+
+        if (!prev.hasSelf && cur.hasSelf) {
+            out.addProperty("self_appeared", true);
             hasChanges = true;
         }
 
@@ -745,8 +1062,11 @@ public final class StateDiffTracker {
         }
 
         if (hasChanges) {
-            synchronized (baselines) {
-                baselines.put(cursor, nextBaseline);
+            synchronized (lock) {
+                CursorState cs = getOrCreateLocked(cursor);
+                if (epochMatches(cs, expectedEpoch)) {
+                    cs.baseline = nextBaseline;
+                }
             }
         }
         out.addProperty("has_changes", hasChanges);
@@ -772,8 +1092,8 @@ public final class StateDiffTracker {
     }
 
     public void reset() {
-        synchronized (baselines) {
-            baselines.clear();
+        synchronized (lock) {
+            cursors.clear();
         }
     }
 

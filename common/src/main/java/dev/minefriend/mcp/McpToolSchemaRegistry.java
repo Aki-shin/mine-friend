@@ -27,6 +27,7 @@ final class McpToolSchemaRegistry {
         waitProps.add("diff_cursor", prop("string", "Optional cursor ID for computing incremental `state_diff` since the previous wakeup (e.g. 'sensory', 'brain', or 'default')."));
         waitProps.add("include_full_snapshot", prop("boolean", "Include full `world_snapshot` and verbose `learned_skills` catalog instead of compact diff-centric summary (default false)."));
         waitProps.add("include_audio", prop("boolean", "Include inline base64 audio blocks for recent `voice_utterance` events (capped at 2 per response; default true)."));
+        waitProps.add("resync", prop("boolean", "Reset dedup baselines/hashes/pressure counters for `diff_cursor` (increments `cursor_epoch`), drain pending matching events immediately (non-blocking unless within 5s cooldown), and emit full compact `cognitive_bottleneck` + `world_summary` (with `scene` and `inventory_totals`). Always pass `resync=true` on the first call after start, rotation, or host compaction."));
         JsonObject eventTypesProp = prop("array", "Optional filter of event types (voice_utterance, voice_transcript, chat_message, server_message, peer_speech, peer_message, internal_signal, peripheral_sight, friend_state_changed, friend_action, friend_built, friend_died, fluid_contact, hostile_noticed, item_received, novel_block_seen, internal_pulse, curiosity_spark, boredom_impulse, self_goal_ready, memory_consolidation_suggested, core_file_diverged, task_completed, queue_completed, task_failed, task_stalled, queue_dropped, auto_respawned, auto_respawn_halted, autonomous_impulse, missing_skill, goal_completed, goal_failed, companion_died, action_stalled, uncollected_drops, field_stations_left, peer_sleeping, friend_activity_changed, ltm_place_entered, behavior_notice, damage_taken, script_error, brain_paused, brain_resumed, game_mode_changed, world_joined, world_left).");
         JsonObject strItem = new JsonObject();
         strItem.addProperty("type", "string");
@@ -34,7 +35,7 @@ final class McpToolSchemaRegistry {
         waitProps.add("event_types", eventTypesProp);
         tools.add(toolDef(
                 "wait_for_event",
-                "Primary reactive loop (blocking long-poll). Returns fresh events (`events` array with voice `wav_path` + `AudioContent`), compact `state_diff` for `diff_cursor`, and concise world/cognitive summary (`status_summary` on idle timeout or `cognitive_bottleneck` + `world_summary` on events).",
+                "Primary reactive loop (blocking long-poll). Returns fresh events (`events` array with voice `wav_path` + `AudioContent`), compact `state_diff` for `diff_cursor`, incremental `cognitive_bottleneck` (deduped per cursor with `resync=true` / `cursor_epoch`), concise `world_summary` or `status_summary`, and optional `context_pressure` rotation hint.",
                 waitProps,
                 List.of()
         ));
@@ -44,9 +45,15 @@ final class McpToolSchemaRegistry {
         addCompanionScopeProps(snapProps);
         snapProps.add("entity_radius", prop("integer", "Scan radius for mobs/players/drops (default 24)."));
         snapProps.add("block_radius", prop("integer", "Scan radius for containers/ores/machines (default 10)."));
+        JsonObject sectionsProp = prop("array", "Optional subset of snapshot sections to include (default compact set: core, scene, entities, blocks, bottleneck, skills_index, voice, map; omits verbose learned_skills and available_*).");
+        sectionsProp.add("items", enumProp("string", "Snapshot section name.",
+                List.of("core", "scene", "entities", "blocks", "bottleneck", "skills_index", "learned_skills", "queries", "voice", "map", "brain_full", "activity_full", "all")));
+        snapProps.add("sections", sectionsProp);
+        snapProps.add("diff_cursor", prop("string", "Optional cursor ID to seed dedup baseline/hashes strictly for the emitted sections, return `cursor_epoch`, and charge snapshot bytes toward `context_pressure`."));
+        snapProps.add("resync", prop("boolean", "When `diff_cursor` is set, clear cursor dedup & pressure state before seeding (default false)."));
         tools.add(toolDef(
                 "get_world_snapshot",
-                "Get full status of presence (`joined`, `alive`, `awaiting_respawn`), inventory, active 20Hz JS behavior branch, overhead status, voice status, nearby mobs/blocks, friend position, and 32m look raycast.",
+                "Get compact-by-default status of presence, inventory, active 20Hz JS behavior, `scene`, nearby mobs/notable blocks, `skills_index` (incl. `queries/*` & custom `cognition/*`), voice status, and cognitive bottleneck. Use `sections` to opt into verbose `learned_skills`, `queries`, `brain_full`, `activity_full`, or `all`.",
                 snapProps,
                 List.of()
         ));
@@ -145,7 +152,7 @@ final class McpToolSchemaRegistry {
         behProps.add("status_ttl_sec", prop("integer", "Optional TTL in seconds for `status_label` (5-300, default 30)."));
         tools.add(toolDef(
                 "activate_behavior",
-                "Switch the 20Hz reactive JS behavior tree (`behaviors/kernel`, `skills/*.js`, `projects/*.js`), manage Zero-Stall task queues (`enqueue`, `replace_queue`, `clear_queue`), hot-swap `params`/`goal` without recompiling (`set_params`), run inline JS, or pause/resume.",
+                "Switch the 20Hz reactive JS behavior tree (`behaviors/kernel`, `skills/*.js`, `projects/*.js`), manage Zero-Stall task queues (`enqueue`, `replace_queue`, `clear_queue`), hot-swap `params`/`goal` without recompiling (`set_params`), run inline JS, or pause/resume. Mutation actions return compact queue/status JSON (use action='status' or manage_scripts(action='list') for full available_* lists).",
                 behProps,
                 List.of("action")
         ));

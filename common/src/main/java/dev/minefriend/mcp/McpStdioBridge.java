@@ -25,6 +25,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * without Minecraft's dependency libraries on the classpath.
  */
 public final class McpStdioBridge {
+    private static final String BRIDGE_VERSION = "3.9.1";
 
     public static void main(String[] args) throws Exception {
         String endpoint = "http://127.0.0.1:25580/mcp";
@@ -278,7 +279,7 @@ public final class McpStdioBridge {
             sessionIdRef.compareAndSet(staleSid, "");
             String initBody = "{\"jsonrpc\":\"2.0\",\"id\":\"__bridge_reinit__\",\"method\":\"initialize\","
                     + "\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},"
-                    + "\"clientInfo\":{\"name\":\"minefriend-stdio-bridge\",\"version\":\"3.9.0\"}}}";
+                    + "\"clientInfo\":{\"name\":\"minefriend-stdio-bridge\",\"version\":\"" + BRIDGE_VERSION + "\"}}}";
             HttpResponse<String> initResp = sendRpcPost(client, uri, initBody, "", authToken);
             if (initResp.statusCode() < 400) {
                 String newSid = initResp.headers().firstValue("Mcp-Session-Id").orElse("").trim();
@@ -307,8 +308,8 @@ public final class McpStdioBridge {
                 yield "{\"jsonrpc\":\"2.0\",\"id\":" + rawId + ",\"result\":{" +
                         "\"protocolVersion\":\"" + jsonEscape(proto) + "\"," +
                         "\"capabilities\":{\"tools\":{\"listChanged\":true},\"resources\":{},\"prompts\":{}}," +
-                        "\"serverInfo\":{\"name\":\"mine-friend\",\"version\":\"3.9.0\"}," +
-                        "\"instructions\":\"MineFriend v3.9.0 multi-companion MCP platform for Minecraft 1.21.1.\"}}";
+                        "\"serverInfo\":{\"name\":\"mine-friend\",\"version\":\"" + BRIDGE_VERSION + "\"}," +
+                        "\"instructions\":\"MineFriend v" + BRIDGE_VERSION + " multi-companion MCP platform for Minecraft 1.21.1.\"}}";
             }
             case "ping" -> "{\"jsonrpc\":\"2.0\",\"id\":" + rawId + ",\"result\":{}}";
             case "tools/list" -> "{\"jsonrpc\":\"2.0\",\"id\":" + rawId + ",\"result\":" + offlineToolsJson + "}";

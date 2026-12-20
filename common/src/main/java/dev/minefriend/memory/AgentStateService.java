@@ -66,6 +66,7 @@ public final class AgentStateService {
     private static final int MAX_PLAYER_KEY_LEN = 32;
 
     public record StmConsolidationMetrics(int episodesCount, int unconsolidatedCount, int newSinceLastSuggest, boolean diaryEmpty) {}
+    public record StmSlice(JsonArray episodes, long maxAvailableSeq, long maxEmittedSeq, int omittedCount) {}
     public record LtmPlaceHit(String id, String name, String dimension, double x, double y, double z, String note) {}
     public record RecallDataSnapshot(JsonObject wmFiltered, JsonObject stm, JsonArray ltm, List<String> diaryLines) {}
 
@@ -249,6 +250,7 @@ public final class AgentStateService {
         JsonObject o = new JsonObject();
         o.addProperty("sessionSummary", "");
         o.addProperty("unconsolidatedCount", 0);
+        o.addProperty("nextSeq", 1L);
         o.add("episodes", new JsonArray());
         return o;
     }
@@ -262,6 +264,59 @@ public final class AgentStateService {
         }
         if (!stm.has("episodes") || !stm.get("episodes").isJsonArray()) {
             stm.add("episodes", new JsonArray());
+        }
+        long storedNext = 1L;
+        if (stm.has("nextSeq") && stm.get("nextSeq").isJsonPrimitive()) {
+            try {
+                storedNext = Math.max(1L, stm.get("nextSeq").getAsLong());
+            } catch (Exception ignored) {
+                storedNext = 1L;
+            }
+        }
+        JsonArray eps = stm.getAsJsonArray("episodes");
+        long maxSeq = 0L;
+        for (JsonElement el : eps) {
+            if (el == null || !el.isJsonObject()) continue;
+            JsonObject ep = el.getAsJsonObject();
+            long seq = 0L;
+            if (ep.has("seq") && ep.get("seq").isJsonPrimitive()) {
+                try {
+                    seq = ep.get("seq").getAsLong();
+                } catch (Exception ignored) {
+                    seq = 0L;
+                }
+            }
+            if (seq <= maxSeq) {
+                seq = ++maxSeq;
+                ep.addProperty("seq", seq);
+            } else {
+                maxSeq = seq;
+            }
+        }
+        stm.addProperty("nextSeq", Math.max(storedNext, maxSeq + 1L));
+    }
+
+    private long allocateNextStmSeqLocked() {
+        long next = 1L;
+        if (stm.has("nextSeq") && stm.get("nextSeq").isJsonPrimitive()) {
+            try {
+                next = Math.max(1L, stm.get("nextSeq").getAsLong());
+            } catch (Exception ignored) {
+                next = 1L;
+            }
+        }
+        stm.addProperty("nextSeq", next + 1L);
+        return next;
+    }
+
+    private static long readEpisodeSeq(JsonElement el) {
+        if (el == null || !el.isJsonObject()) return 0L;
+        JsonObject ep = el.getAsJsonObject();
+        if (!ep.has("seq") || !ep.get("seq").isJsonPrimitive()) return 0L;
+        try {
+            return Math.max(0L, ep.get("seq").getAsLong());
+        } catch (Exception ignored) {
+            return 0L;
         }
     }
 
@@ -1147,17 +1202,19 @@ public final class AgentStateService {
         String nowStr = LocalDateTime.now().format(TIME_SEC_FMT);
 
         JsonArray eps = stm.getAsJsonArray("episodes");
-        if (!eps.isEmpty()) {
+        if (!eps.isEmpty() && eps.get(eps.size() - 1).isJsonObject()) {
             JsonObject last = eps.get(eps.size() - 1).getAsJsonObject();
             if (cleanKind.equals(strOr(last, "kind", "")) && cleanText.equals(strOr(last, "text", ""))) {
                 last.addProperty("ts", nowStr);
                 last.addProperty("repeat", (last.has("repeat") ? last.get("repeat").getAsInt() : 1) + 1);
+                last.addProperty("seq", allocateNextStmSeqLocked());
                 saveStm();
                 return;
             }
         }
 
         JsonObject ep = new JsonObject();
+        ep.addProperty("seq", allocateNextStmSeqLocked());
         ep.addProperty("ts", nowStr);
         ep.addProperty("kind", cleanKind);
         ep.addProperty("text", cleanText);
@@ -1198,6 +1255,59 @@ public final class AgentStateService {
         int uncon = intOr(stm, "unconsolidatedCount", 0);
         boolean diaryEmpty = diaryTailLines.isEmpty();
         return new StmConsolidationMetrics(eps != null ? eps.size() : 0, uncon, newStmPushesSinceLastSuggest, diaryEmpty);
+    }
+
+    public synchronized long getLatestStmSeq() {
+        JsonArray eps = stm.getAsJsonArray("episodes");
+        long maxSeq = 0L;
+        if (eps != null) {
+            for (JsonElement el : eps) {
+                long s = readEpisodeSeq(el);
+                if (s > maxSeq) maxSeq = s;
+            }
+        }
+        return maxSeq;
+    }
+
+    public synchronized StmSlice sliceRecentStm(int maxCount, long sinceSeq) {
+        JsonArray eps = stm.getAsJsonArray("episodes");
+        int n = Math.max(1, Math.min(20, maxCount));
+        long maxAvailableSeq = 0L;
+        if (eps == null || eps.isEmpty()) {
+            return new StmSlice(new JsonArray(), 0L, 0L, 0);
+        }
+        for (JsonElement el : eps) {
+            long s = readEpisodeSeq(el);
+            if (s > maxAvailableSeq) maxAvailableSeq = s;
+        }
+        JsonArray emitted = new JsonArray();
+        int omitted = 0;
+        if (sinceSeq < 0L || maxAvailableSeq < sinceSeq) {
+            int start = Math.max(0, eps.size() - n);
+            for (int i = start; i < eps.size(); i++) {
+                emitted.add(eps.get(i).deepCopy());
+            }
+        } else {
+            List<JsonElement> unseen = new ArrayList<>();
+            for (JsonElement el : eps) {
+                if (readEpisodeSeq(el) > sinceSeq) {
+                    unseen.add(el);
+                }
+            }
+            if (unseen.size() > n) {
+                omitted = unseen.size() - n;
+            }
+            int start = Math.max(0, unseen.size() - n);
+            for (int i = start; i < unseen.size(); i++) {
+                emitted.add(unseen.get(i).deepCopy());
+            }
+        }
+        long maxEmitted = maxAvailableSeq;
+        if (!emitted.isEmpty()) {
+            long lastSeq = readEpisodeSeq(emitted.get(emitted.size() - 1));
+            if (lastSeq > 0L) maxEmitted = lastSeq;
+        }
+        return new StmSlice(emitted, maxAvailableSeq, maxEmitted, omitted);
     }
 
     public synchronized void markConsolidationSuggested() {

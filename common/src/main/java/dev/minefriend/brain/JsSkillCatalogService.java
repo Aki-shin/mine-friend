@@ -40,6 +40,7 @@ public final class JsSkillCatalogService {
     public record SkillCatalogSnapshot(
             JsonArray catalog,
             JsonArray queriesCatalog,
+            JsonArray cognitionCatalog,
             Set<String> availableSkillIds,
             long revision,
             long dirStamp,
@@ -115,56 +116,153 @@ public final class JsSkillCatalogService {
     }
 
     /**
-     * Compact structural skills index for {@code wait_for_event} wakeups.
+     * Compact structural skills index for {@code wait_for_event} wakeups and default snapshots.
      * Deliberately excludes volatile ok/fail counters so routine task completions don't bust the hash.
+     * Includes {@code queries/*} and custom {@code cognition/*} and allocates slots fairly across
+     * folders so one large folder cannot starve {@code mechanics/*}, {@code motor/*}, or {@code queries/*}.
      */
     public JsonArray buildCompactSkillsIndexJson(SkillStatsService statsOrNull) {
         SkillCatalogSnapshot snap = getOrBuildSnapshot(true);
         JsonArray out = new JsonArray();
         if (snap == null) return out;
-        int totalBytes = 2;
-        int total = snap.catalog().size();
-        for (int i = 0; i < total && out.size() < MAX_COMPACT_INDEX_ITEMS; i++) {
+
+        String[] bucketOrder = {"skills", "projects", "mechanics", "motor", "behaviors", "queries", "cognition"};
+        Map<String, java.util.List<JsonObject>> buckets = new java.util.LinkedHashMap<>();
+        for (String b : bucketOrder) {
+            buckets.put(b, new java.util.ArrayList<>());
+        }
+
+        for (int i = 0; i < snap.catalog().size(); i++) {
             JsonElement el = snap.catalog().get(i);
             if (el == null || !el.isJsonObject()) continue;
             JsonObject src = el.getAsJsonObject();
             String mod = src.has("module") && src.get("module").isJsonPrimitive() ? src.get("module").getAsString() : "";
             if (mod.isEmpty()) continue;
-            JsonObject compact = new JsonObject();
-            compact.addProperty("m", mod);
-            if (src.has("params")) {
-                String p = src.get("params").getAsString();
-                if (p.length() > 140) p = p.substring(0, 137) + "...";
-                compact.addProperty("p", p);
-            }
-            if (src.has("tier")) compact.add("t", src.get("tier"));
-            if (src.has("is_coroutine") && src.get("is_coroutine").getAsBoolean()) {
-                compact.addProperty("coro", true);
-            }
-            if (src.has("library") && src.get("library").getAsBoolean()) {
-                compact.addProperty("lib", true);
-            }
-            if (statsOrNull != null && statsOrNull.isModuleUnhealthy(mod)) {
-                compact.addProperty("unhealthy", true);
-            }
-            int entryBytes = COMPACT_GSON.toJson(compact).getBytes(StandardCharsets.UTF_8).length + 2;
-            if (totalBytes + entryBytes > MAX_COMPACT_INDEX_BYTES - 64 && !out.isEmpty()) {
-                JsonObject more = new JsonObject();
-                more.addProperty("truncated", true);
-                more.addProperty("omitted", total - i);
-                out.add(more);
-                return out;
-            }
-            totalBytes += entryBytes;
-            out.add(compact);
+            String folder = extractFolderKey(mod);
+            JsonObject compact = buildCompactEntry(src, mod, null, statsOrNull);
+            buckets.computeIfAbsent(folder, k -> new java.util.ArrayList<>()).add(compact);
         }
-        if (total > out.size()) {
+        for (int i = 0; i < snap.queriesCatalog().size(); i++) {
+            JsonElement el = snap.queriesCatalog().get(i);
+            if (el == null || !el.isJsonObject()) continue;
+            JsonObject src = el.getAsJsonObject();
+            String mod = src.has("module") && src.get("module").isJsonPrimitive() ? src.get("module").getAsString() : "";
+            if (mod.isEmpty()) continue;
+            buckets.get("queries").add(buildCompactEntry(src, mod, "query", statsOrNull));
+        }
+        if (snap.cognitionCatalog() != null) {
+            for (int i = 0; i < snap.cognitionCatalog().size(); i++) {
+                JsonElement el = snap.cognitionCatalog().get(i);
+                if (el == null || !el.isJsonObject()) continue;
+                JsonObject src = el.getAsJsonObject();
+                String mod = src.has("module") && src.get("module").isJsonPrimitive() ? src.get("module").getAsString() : "";
+                if (mod.isEmpty()) continue;
+                buckets.get("cognition").add(buildCompactEntry(src, mod, "cognition", statsOrNull));
+            }
+        }
+
+        // Fair allocation: round-robin reserve up to 4 entries across ALL buckets (incl. skills),
+        // then fill remaining budget round-robin across buckets.
+        Map<String, Integer> taken = new java.util.LinkedHashMap<>();
+        int totalEntries = 0;
+        for (Map.Entry<String, java.util.List<JsonObject>> e : buckets.entrySet()) {
+            taken.put(e.getKey(), 0);
+            totalEntries += e.getValue().size();
+        }
+        java.util.List<String> allBuckets = new java.util.ArrayList<>(buckets.keySet());
+        int totalBytes = 2;
+        int selectedCount = 0;
+        int budgetBytes = MAX_COMPACT_INDEX_BYTES - 192;
+
+        // Pass 1: round-robin reserve across all buckets so neither skills nor queries/cognition starve
+        int reservePerBucket = 4;
+        for (int slot = 0; slot < reservePerBucket && selectedCount < MAX_COMPACT_INDEX_ITEMS; slot++) {
+            for (String b : allBuckets) {
+                java.util.List<JsonObject> list = buckets.get(b);
+                if (list == null || slot >= list.size()) continue;
+                if (selectedCount >= MAX_COMPACT_INDEX_ITEMS) break;
+                JsonObject item = list.get(slot);
+                int entryBytes = COMPACT_GSON.toJson(item).getBytes(StandardCharsets.UTF_8).length + 2;
+                if (totalBytes + entryBytes > budgetBytes && selectedCount > 0) continue;
+                totalBytes += entryBytes;
+                taken.put(b, slot + 1);
+                selectedCount++;
+            }
+        }
+        // Pass 2: round-robin remaining items across all buckets
+        boolean progressed = true;
+        while (progressed && selectedCount < MAX_COMPACT_INDEX_ITEMS) {
+            progressed = false;
+            for (String b : allBuckets) {
+                java.util.List<JsonObject> list = buckets.get(b);
+                if (list == null) continue;
+                int idx = taken.getOrDefault(b, 0);
+                if (idx >= list.size()) continue;
+                if (selectedCount >= MAX_COMPACT_INDEX_ITEMS) break;
+                JsonObject item = list.get(idx);
+                int entryBytes = COMPACT_GSON.toJson(item).getBytes(StandardCharsets.UTF_8).length + 2;
+                if (totalBytes + entryBytes > budgetBytes && selectedCount > 0) continue;
+                totalBytes += entryBytes;
+                taken.put(b, idx + 1);
+                selectedCount++;
+                progressed = true;
+            }
+        }
+
+        // Emit in deterministic bucket order
+        int omittedTotal = 0;
+        JsonObject omittedByFolder = new JsonObject();
+        for (String b : allBuckets) {
+            java.util.List<JsonObject> list = buckets.get(b);
+            if (list == null || list.isEmpty()) continue;
+            int count = taken.getOrDefault(b, 0);
+            for (int i = 0; i < count; i++) {
+                out.add(list.get(i));
+            }
+            int omitted = list.size() - count;
+            if (omitted > 0) {
+                omittedTotal += omitted;
+                omittedByFolder.addProperty(b, omitted);
+            }
+        }
+        if (omittedTotal > 0) {
             JsonObject more = new JsonObject();
             more.addProperty("truncated", true);
-            more.addProperty("omitted", total - out.size());
+            more.addProperty("omitted", omittedTotal);
+            more.add("omitted_by_folder", omittedByFolder);
             out.add(more);
         }
         return out;
+    }
+
+    private static String extractFolderKey(String mod) {
+        int slash = mod.indexOf('/');
+        return slash > 0 ? mod.substring(0, slash) : "skills";
+    }
+
+    private static JsonObject buildCompactEntry(JsonObject src, String mod, String defaultTier, SkillStatsService statsOrNull) {
+        JsonObject compact = new JsonObject();
+        compact.addProperty("m", mod);
+        if (src.has("params")) {
+            String p = src.get("params").getAsString();
+            if (p.length() > 140) p = p.substring(0, 137) + "...";
+            compact.addProperty("p", p);
+        }
+        if (src.has("tier")) {
+            compact.add("t", src.get("tier"));
+        } else if (defaultTier != null) {
+            compact.addProperty("t", defaultTier);
+        }
+        if (src.has("is_coroutine") && src.get("is_coroutine").getAsBoolean()) {
+            compact.addProperty("coro", true);
+        }
+        if (src.has("library") && src.get("library").getAsBoolean()) {
+            compact.addProperty("lib", true);
+        }
+        if (statsOrNull != null && statsOrNull.isModuleUnhealthy(mod)) {
+            compact.addProperty("unhealthy", true);
+        }
+        return compact;
     }
 
     public String getCompactSkillsIndexHash(SkillStatsService statsOrNull) {
@@ -209,6 +307,7 @@ public final class JsSkillCatalogService {
     private SkillCatalogSnapshot buildSnapshot(long rev, long nowMs) {
         JsonArray out = new JsonArray();
         JsonArray queriesOut = new JsonArray();
+        JsonArray cognitionOut = new JsonArray();
         Set<String> availableIds = new LinkedHashSet<>();
         appendSkillEntries(out, "skills", true, Set.of());
         appendSkillEntries(out, "projects", true, Set.of());
@@ -216,12 +315,46 @@ public final class JsSkillCatalogService {
         appendSkillEntries(out, "motor", false, Set.of());
         appendSkillEntries(out, "behaviors", false, Set.of("kernel", "body_reflexes"));
         appendQueryEntries(queriesOut);
+        appendCognitionEntries(cognitionOut);
         for (var el : out) {
             if (el.isJsonObject() && el.getAsJsonObject().has("module")) {
                 availableIds.add(el.getAsJsonObject().get("module").getAsString());
             }
         }
-        return new SkillCatalogSnapshot(out, queriesOut, Set.copyOf(availableIds), rev, computeDirsStamp(), nowMs);
+        return new SkillCatalogSnapshot(out, queriesOut, cognitionOut, Set.copyOf(availableIds), rev, computeDirsStamp(), nowMs);
+    }
+
+    private void appendCognitionEntries(JsonArray out) {
+        Path dir = workspaceDir.resolve("cognition").normalize();
+        if (!Files.isDirectory(dir)) return;
+        try (Stream<Path> s = Files.walk(dir, MAX_WALK_DEPTH)) {
+            List<Path> files = s.filter(f -> Files.isRegularFile(f) && f.getFileName().toString().endsWith(".js"))
+                    .sorted()
+                    .limit(MAX_MODULES_PER_FOLDER)
+                    .toList();
+            for (Path p : files) {
+                String relInFolder = dir.relativize(p).toString().replace('\\', '/');
+                String relNoExt = relInFolder.substring(0, relInFolder.length() - 3);
+                if ("pipeline".equals(relNoExt)) continue;
+                ParsedMeta meta = scanModuleFile(p);
+                JsonObject entry = new JsonObject();
+                entry.addProperty("module", "cognition/" + relNoExt);
+                if (!meta.summary.isEmpty()) entry.addProperty("summary", meta.summary);
+                if (!meta.paramsHint.isEmpty()) entry.addProperty("params", meta.paramsHint);
+                if (!meta.provides.isEmpty()) entry.addProperty("provides", meta.provides);
+                if (!meta.limits.isEmpty()) entry.addProperty("limits", meta.limits);
+                entry.addProperty("tier", !meta.tier.isEmpty() ? meta.tier : "cognition");
+                if (meta.isCoroutine) entry.addProperty("is_coroutine", true);
+                if (meta.isLibrary) entry.addProperty("library", true);
+                if (!meta.deps.isEmpty()) {
+                    JsonArray depsArr = new JsonArray();
+                    for (String d : meta.deps) depsArr.add(d);
+                    entry.add("deps", depsArr);
+                }
+                out.add(entry);
+            }
+        } catch (IOException ignored) {
+        }
     }
 
     private void appendQueryEntries(JsonArray out) {
@@ -251,7 +384,10 @@ public final class JsSkillCatalogService {
 
     private long computeDirsStamp() {
         long h = 1125899906842597L;
-        for (String sub : new String[]{"skills", "mechanics", "motor", "behaviors", "projects", "queries", "cognition"}) {
+        Set<String> folders = new LinkedHashSet<>(scriptFolders);
+        folders.add("queries");
+        folders.add("cognition");
+        for (String sub : folders) {
             Path dir = workspaceDir.resolve(sub);
             try {
                 if (Files.isDirectory(dir)) {
