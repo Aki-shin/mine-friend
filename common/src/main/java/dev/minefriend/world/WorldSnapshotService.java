@@ -244,10 +244,31 @@ public final class WorldSnapshotService {
         JsonArray hostiles = new JsonArray();
         JsonArray others = new JsonArray();
         JsonArray drops = new JsonArray();
+        JsonArray nearbyPlayers = new JsonArray();
+        double nearbyPlayerMaxDistSq = PerceptionPolicy.NEARBY_PLAYER_MAX_DIST * PerceptionPolicy.NEARBY_PLAYER_MAX_DIST;
         int droppedStacksTotal = 0;
         int droppedItemsTotal = 0;
         for (Entity e : entities) {
             if (friend != null && e == friend) continue;
+            if (e instanceof Player otherPlayer && PerceptionPolicy.isRealHumanPlayerInLevel(otherPlayer)) {
+                if (nearbyPlayers.size() < 8
+                        && player.distanceToSqr(otherPlayer) <= nearbyPlayerMaxDistSq
+                        && hasVisualEntityLos(level, player, otherPlayer)) {
+                    JsonObject po = new JsonObject();
+                    po.addProperty("name", otherPlayer.getGameProfile().getName());
+                    po.addProperty("visible", true);
+                    po.addProperty("distance", round1(player.distanceTo(otherPlayer)));
+                    po.addProperty("bearing", computeBearing(player, otherPlayer.position()));
+                    po.add("pos", posJson(otherPlayer.position()));
+                    po.addProperty("health", round1(otherPlayer.getHealth()));
+                    po.addProperty("main_hand", itemSummary(otherPlayer.getMainHandItem()));
+                    if (otherPlayer.isCrouching()) po.addProperty("crouching", true);
+                    if (isFriendHoverOrCreativeFlying(level, otherPlayer)) po.addProperty("flying", true);
+                    if (otherPlayer.isSleeping()) po.addProperty("sleeping", true);
+                    nearbyPlayers.add(po);
+                }
+                continue;
+            }
             if (e instanceof ItemEntity itemEnt) {
                 if (!hasVisualEntityLos(level, player, itemEnt)) {
                     continue;
@@ -303,6 +324,9 @@ public final class WorldSnapshotService {
         nearbyEntities.addProperty("dropped_stacks_total", droppedStacksTotal);
         nearbyEntities.addProperty("dropped_items_total", droppedItemsTotal);
         root.add("nearby_entities", nearbyEntities);
+        if (!nearbyPlayers.isEmpty()) {
+            root.add("nearby_players", nearbyPlayers);
+        }
 
         if (blockRadius <= 0) {
             root.add("notable_blocks", new JsonArray());

@@ -239,7 +239,8 @@ final class McpToolSchemaRegistry {
                         "set_intention", "patch_mood", "patch_relationship", "store_ltm", "query_ltm", "summarize_stm", "emit_signal",
                         "read_map", "upsert_zone", "upsert_poi", "remove_map_entry",
                         "upsert_knowledge", "query_knowledge", "remove_knowledge")));
-        memProps.add("name", prop("string", "Waypoint or LTM entry name (or fallback id for map actions)."));
+        memProps.add("name", prop("string", "Waypoint or LTM entry name (or fallback id for map/knowledge actions or player name for patch_relationship)."));
+        memProps.add("player", prop("string", "Optional target player username for action='patch_relationship' (updates WM.relationships[player] and mirrors legacy WM.relationship if it matches primary friend)."));
         memProps.add("id", prop("string", "Zone, POI, or goal identifier."));
         memProps.add("kind", prop("string", "Zone/POI kind (e.g. 'base', 'farm', 'ore', 'cave', 'hazard'), signal kind for action='emit_signal' (default 'notice', <=48 chars), OR map category ('zone'|'container'|'poi') for action='remove_map_entry'."));
         memProps.add("type", enumProp("string", "LTM record type for action='store_ltm'.",

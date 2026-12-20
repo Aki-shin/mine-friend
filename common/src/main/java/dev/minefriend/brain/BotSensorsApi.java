@@ -1066,4 +1066,45 @@ public final class BotSensorsApi {
         }
         return json;
     }
+
+    public BotHardwareBridge.PlayerView[] getNearbyPlayers(double maxDist) {
+        if (state.level == null || state.player == null) {
+            return new BotHardwareBridge.PlayerView[0];
+        }
+        double rawDist = (Double.isFinite(maxDist) && maxDist > 0.0) ? maxDist : 32.0;
+        double dist = Math.max(1.0, Math.min(dev.minefriend.world.PerceptionPolicy.NEARBY_PLAYER_MAX_DIST, rawDist));
+        double distSq = dist * dist;
+
+        List<net.minecraft.world.entity.player.Player> candidates = new ArrayList<>();
+        for (net.minecraft.world.entity.player.Player p : state.level.players()) {
+            if (p == state.player || !p.isAlive() || p.isInvisibleTo(state.player)) continue;
+            if (!dev.minefriend.world.PerceptionPolicy.isRealHumanPlayerInLevel(p)) continue;
+            if (state.player.distanceToSqr(p) <= distSq) {
+                candidates.add(p);
+            }
+        }
+        candidates.sort(java.util.Comparator.comparingDouble(state.player::distanceToSqr));
+
+        List<BotHardwareBridge.PlayerView> out = new ArrayList<>(Math.min(8, candidates.size()));
+        for (net.minecraft.world.entity.player.Player p : candidates) {
+            if (out.size() >= 8) break;
+            if (!dev.minefriend.world.PerceptionPolicy.hasVisualEntityLos(state.level, state.player, p)) {
+                continue;
+            }
+            out.add(new BotHardwareBridge.PlayerView(
+                    p.getGameProfile().getName(),
+                    p.getX(),
+                    p.getY(),
+                    p.getZ(),
+                    state.player.distanceTo(p),
+                    p.getHealth(),
+                    BridgeTickState.itemId(p.getMainHandItem()),
+                    p.isCrouching(),
+                    dev.minefriend.world.WorldSnapshotService.isFriendHoverOrCreativeFlying(state.level, p),
+                    p.isSleeping(),
+                    true
+            ));
+        }
+        return out.toArray(new BotHardwareBridge.PlayerView[0]);
+    }
 }

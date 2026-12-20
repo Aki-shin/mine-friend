@@ -69,6 +69,19 @@ public final class PerceptionPolicy {
                 && !isFakePlayerClass(sp.getClass());
     }
 
+    /**
+     * Works in both dedicated/integrated server ({@link ServerPlayer}) and standalone client ({@link Player}) levels.
+     */
+    public static boolean isRealHumanPlayerInLevel(Entity entity) {
+        if (entity instanceof ServerPlayer) {
+            return isRealHumanPlayer(entity);
+        }
+        return entity instanceof Player p
+                && !(p instanceof CompanionServerPlayer)
+                && !p.isSpectator()
+                && !isFakePlayerClass(p.getClass());
+    }
+
     public static boolean isTransparentOrOpenFace(Level level, BlockPos pos, BlockState state) {
         return state.isAir()
                 || !state.getFluidState().isEmpty()

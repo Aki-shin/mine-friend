@@ -130,6 +130,12 @@ public final class BotCognitionBridges {
             if (st != null) st.patchRelationshipFromJson(json, false);
         }
 
+        public void patchRelationshipForJson(String playerName, String json) {
+            if (state.readOnlyView) return;
+            AgentStateService st = state.agentState();
+            if (st != null) st.patchRelationshipFromJson(json, playerName, false);
+        }
+
         public String getScratch(String key) {
             AgentStateService st = state.agentState();
             return st != null ? st.getScratchValue(key) : "null";

@@ -18,6 +18,7 @@ import java.nio.file.StandardOpenOption;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
@@ -49,6 +50,15 @@ public final class AgentStateService {
     private static final int MAX_DIARY_BYTES = 262_144;
     private static final int DIARY_KEEP_TAIL_CHARS = 32_768;
     private static final long PLACE_TRIGGER_COOLDOWN_MS = 300_000L;
+    private static final int MAX_RELATIONSHIPS_PLAYERS = 16;
+    private static final int MAX_RELATIONSHIP_KEYS_PER_PLAYER = 8;
+    private static final int MAX_RELATIONSHIP_BYTES_PER_PLAYER = 512;
+    private static final int MAX_RELATIONSHIPS_TOTAL_BYTES = 6_144;
+    private static final int MAX_BOTTLENECK_RELATIONSHIPS = 4;
+    private static final int MAX_BOTTLENECK_RELATIONSHIPS_BYTES = 1_536;
+    private static final int MAX_PLAYER_KEY_LEN = 32;
+
+    private volatile String primaryFriendName = "";
 
     private final Path memoryDir;
     private final Path wmFile;
@@ -206,6 +216,11 @@ public final class AgentStateService {
             wm.add("relationship", new JsonObject());
         } else {
             wm.add("relationship", enforceObjectBounds(wm.getAsJsonObject("relationship"), 16, 1536));
+        }
+        if (!wm.has("relationships") || !wm.get("relationships").isJsonObject()) {
+            wm.add("relationships", new JsonObject());
+        } else {
+            wm.add("relationships", enforceRelationshipsBounds(wm.getAsJsonObject("relationships"), primaryFriendName));
         }
     }
 
@@ -428,12 +443,157 @@ public final class AgentStateService {
         return memoryDir.getParent();
     }
 
+    public void setPrimaryFriendName(String name) {
+        this.primaryFriendName = normalizePlayerKey(name);
+    }
+
+    public String getPrimaryFriendName() {
+        return primaryFriendName;
+    }
+
     public synchronized JsonObject patchMoodFromJson(String jsonStr, boolean immediate) {
         return patchBoundedSection("mood", jsonStr, 12, 1024, immediate);
     }
 
     public synchronized JsonObject patchRelationshipFromJson(String jsonStr, boolean immediate) {
-        return patchBoundedSection("relationship", jsonStr, 16, 1536, immediate);
+        return patchRelationshipFromJson(jsonStr, null, immediate);
+    }
+
+    public synchronized JsonObject patchRelationshipFromJson(String jsonStr, String playerOrNull, boolean immediate) {
+        String targetPlayer = normalizePlayerKey(playerOrNull);
+        String primary = this.primaryFriendName;
+
+        if (targetPlayer.isEmpty()) {
+            JsonObject updated = patchBoundedSection("relationship", jsonStr, 16, 1536, false);
+            if (!primary.isEmpty() && jsonStr != null && !jsonStr.isBlank()) {
+                patchNamedRelationshipLocked(primary, jsonStr, primary);
+            }
+            if (immediate) {
+                saveWmImmediate();
+            } else {
+                saveWmThrottled();
+            }
+            return updated;
+        }
+
+        JsonObject updatedPlayer = patchNamedRelationshipLocked(targetPlayer, jsonStr, primary);
+        if (!primary.isEmpty() && targetPlayer.equalsIgnoreCase(primary) && jsonStr != null && !jsonStr.isBlank()) {
+            patchBoundedSection("relationship", jsonStr, 16, 1536, false);
+        }
+        if (immediate) {
+            saveWmImmediate();
+        } else {
+            saveWmThrottled();
+        }
+        return updatedPlayer;
+    }
+
+    private static String normalizePlayerKey(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim();
+        if (s.length() > MAX_PLAYER_KEY_LEN) {
+            s = s.substring(0, MAX_PLAYER_KEY_LEN);
+        }
+        return s;
+    }
+
+    private static String findExistingKeyIgnoreCase(JsonObject obj, String target) {
+        if (obj == null || target == null || target.isEmpty()) return null;
+        if (obj.has(target)) return target;
+        for (String k : obj.keySet()) {
+            if (k != null && k.equalsIgnoreCase(target)) {
+                return k;
+            }
+        }
+        return null;
+    }
+
+    private JsonObject patchNamedRelationshipLocked(String rawPlayer, String jsonStr, String primary) {
+        JsonObject rels = (wm.has("relationships") && wm.get("relationships").isJsonObject())
+                ? wm.getAsJsonObject("relationships").deepCopy()
+                : new JsonObject();
+        String existingKey = findExistingKeyIgnoreCase(rels, rawPlayer);
+        String canonicalKey = existingKey != null ? existingKey : rawPlayer;
+        JsonObject cur = (existingKey != null && rels.get(existingKey).isJsonObject())
+                ? rels.getAsJsonObject(existingKey).deepCopy()
+                : new JsonObject();
+
+        if (jsonStr == null || jsonStr.isBlank()) {
+            return cur;
+        }
+        if (jsonStr.length() > 4096) {
+            throw new IllegalArgumentException("relationship patch exceeds 4096 character limit.");
+        }
+        JsonElement parsed = JsonParser.parseString(jsonStr);
+        if (parsed == null || !parsed.isJsonObject()) {
+            throw new IllegalArgumentException("relationship patch must be a JSON object.");
+        }
+        JsonObject patch = parsed.getAsJsonObject();
+        for (Map.Entry<String, JsonElement> e : patch.entrySet()) {
+            String key = e.getKey() == null ? "" : e.getKey().trim();
+            if (key.isEmpty()) continue;
+            if (key.length() > 48) key = key.substring(0, 48);
+            JsonElement val = e.getValue();
+            if (val == null || val.isJsonNull()) {
+                cur.remove(key);
+            } else {
+                JsonElement cleanVal = sanitizeBoundedElement(val, 1);
+                if (cleanVal != null) {
+                    cur.remove(key);
+                    cur.add(key, cleanVal);
+                }
+            }
+        }
+        JsonObject bounded = enforceObjectBounds(cur, MAX_RELATIONSHIP_KEYS_PER_PLAYER, MAX_RELATIONSHIP_BYTES_PER_PLAYER);
+        if (existingKey != null) {
+            rels.remove(existingKey);
+        }
+        if (bounded.size() > 0) {
+            rels.add(canonicalKey, bounded);
+        }
+        wm.add("relationships", enforceRelationshipsBounds(rels, primary));
+        return bounded.deepCopy();
+    }
+
+    private static JsonObject enforceRelationshipsBounds(JsonObject src, String primary) {
+        JsonObject out = new JsonObject();
+        if (src == null) return out;
+        for (Map.Entry<String, JsonElement> e : src.entrySet()) {
+            if (e.getValue() == null || !e.getValue().isJsonObject()) continue;
+            String k = normalizePlayerKey(e.getKey());
+            if (k.isEmpty()) continue;
+            JsonObject cleaned = enforceObjectBounds(
+                    e.getValue().getAsJsonObject(),
+                    MAX_RELATIONSHIP_KEYS_PER_PLAYER,
+                    MAX_RELATIONSHIP_BYTES_PER_PLAYER);
+            if (cleaned.size() > 0) {
+                String existing = findExistingKeyIgnoreCase(out, k);
+                if (existing != null) out.remove(existing);
+                out.add(existing != null ? existing : k, cleaned);
+            }
+        }
+        while (out.size() > MAX_RELATIONSHIPS_PLAYERS) {
+            String evict = pickOldestNonPinnedKey(out, primary);
+            if (evict == null) break;
+            out.remove(evict);
+        }
+        while (out.size() > 0 && COMPACT_GSON.toJson(out).getBytes(StandardCharsets.UTF_8).length > MAX_RELATIONSHIPS_TOTAL_BYTES) {
+            String evict = pickOldestNonPinnedKey(out, primary);
+            if (evict == null) break;
+            out.remove(evict);
+        }
+        return out;
+    }
+
+    private static String pickOldestNonPinnedKey(JsonObject obj, String pinned) {
+        String firstKey = null;
+        for (String k : obj.keySet()) {
+            if (firstKey == null) firstKey = k;
+            if (pinned == null || pinned.isEmpty() || !k.equalsIgnoreCase(pinned)) {
+                return k;
+            }
+        }
+        return firstKey;
     }
 
     public synchronized void demoteActiveSelfGoalsOnStartup() {
@@ -891,6 +1051,10 @@ public final class AgentStateService {
     }
 
     public synchronized JsonObject buildCognitiveBottleneckJson(int recentStmCount) {
+        return buildCognitiveBottleneckJson(recentStmCount, List.of());
+    }
+
+    public synchronized JsonObject buildCognitiveBottleneckJson(int recentStmCount, Collection<String> activeOrNearbyPlayers) {
         JsonObject b = new JsonObject();
         b.addProperty("persona", strOr(wm, "persona", ""));
         b.add("intention", wm.getAsJsonObject("intention").deepCopy());
@@ -905,6 +1069,21 @@ public final class AgentStateService {
         JsonObject relObj = wm.has("relationship") && wm.get("relationship").isJsonObject() ? wm.getAsJsonObject("relationship") : null;
         if (relObj != null && relObj.size() > 0) {
             b.add("relationship", relObj.deepCopy());
+        }
+        JsonObject relsObj = wm.has("relationships") && wm.get("relationships").isJsonObject()
+                ? wm.getAsJsonObject("relationships") : null;
+        if (relsObj != null && relsObj.size() > 0) {
+            String primary = this.primaryFriendName;
+            boolean onlyPrimaryDuplicate = relsObj.size() == 1
+                    && !primary.isEmpty()
+                    && findExistingKeyIgnoreCase(relsObj, primary) != null
+                    && relObj != null && relObj.size() > 0;
+            if (!onlyPrimaryDuplicate) {
+                JsonObject compactRels = selectRelevantRelationshipsLocked(relsObj, primary, activeOrNearbyPlayers);
+                if (compactRels.size() > 0) {
+                    b.add("relationships", compactRels);
+                }
+            }
         }
         b.add("recalled_ltm", wm.getAsJsonArray("recalledLtm").deepCopy());
 
@@ -921,6 +1100,53 @@ public final class AgentStateService {
         }
         b.add("recent_stm", recent);
         return b;
+    }
+
+    private static JsonObject selectRelevantRelationshipsLocked(
+            JsonObject relsObj,
+            String primary,
+            Collection<String> activeOrNearbyPlayers
+    ) {
+        JsonObject selected = new JsonObject();
+        int bytes = 2;
+        // 1. Primary friend first
+        if (primary != null && !primary.isEmpty()) {
+            String pk = findExistingKeyIgnoreCase(relsObj, primary);
+            if (pk != null) {
+                bytes = addBoundedRelationshipEntry(selected, pk, relsObj.getAsJsonObject(pk), bytes);
+            }
+        }
+        // 2. Active/nearby players
+        if (activeOrNearbyPlayers != null) {
+            for (String p : activeOrNearbyPlayers) {
+                if (selected.size() >= MAX_BOTTLENECK_RELATIONSHIPS) break;
+                String norm = normalizePlayerKey(p);
+                if (norm.isEmpty()) continue;
+                String key = findExistingKeyIgnoreCase(relsObj, norm);
+                if (key == null || selected.has(key)) continue;
+                bytes = addBoundedRelationshipEntry(selected, key, relsObj.getAsJsonObject(key), bytes);
+            }
+        }
+        // 3. Most recently updated entries (tail of LinkedHashMap)
+        if (selected.size() < MAX_BOTTLENECK_RELATIONSHIPS) {
+            List<String> keys = new ArrayList<>(relsObj.keySet());
+            for (int i = keys.size() - 1; i >= 0 && selected.size() < MAX_BOTTLENECK_RELATIONSHIPS; i--) {
+                String key = keys.get(i);
+                if (selected.has(key)) continue;
+                bytes = addBoundedRelationshipEntry(selected, key, relsObj.getAsJsonObject(key), bytes);
+            }
+        }
+        return selected;
+    }
+
+    private static int addBoundedRelationshipEntry(JsonObject dst, String key, JsonObject val, int currentBytes) {
+        if (val == null || val.size() == 0) return currentBytes;
+        int entryBytes = key.length() + 4 + COMPACT_GSON.toJson(val).getBytes(StandardCharsets.UTF_8).length;
+        if (currentBytes + entryBytes > MAX_BOTTLENECK_RELATIONSHIPS_BYTES && dst.size() > 0) {
+            return currentBytes;
+        }
+        dst.add(key, val.deepCopy());
+        return currentBytes + entryBytes;
     }
 
     private static JsonObject compactMutationResponse(String action) {

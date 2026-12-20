@@ -195,7 +195,7 @@ final class McpWorldAndScriptTools {
                 payload.add("status_summary", buildCompactStatusSummary(snap, comp, st, jb));
             } else {
                 if (st != null) {
-                    payload.add("cognitive_bottleneck", buildCompactBottleneck(st, jb, 6, dt, diffCursor));
+                    payload.add("cognitive_bottleneck", buildCompactBottleneck(st, jb, snap, 6, dt, diffCursor));
                 }
                 payload.add("world_summary", buildCompactWorldSummary(snap, jb, dt, diffCursor));
             }
@@ -254,7 +254,8 @@ final class McpWorldAndScriptTools {
             snap.add("world_map_summary", wm.readSummaryJson());
         }
         if (st != null) {
-            snap.add("cognitive_bottleneck", guard.buildEnrichedBottleneck(st, jb, 8));
+            JsonObject bottleneck = guard.buildEnrichedBottleneck(st, jb, 8, extractNearbyPlayerNames(snap));
+            snap.add("cognitive_bottleneck", bottleneck);
         }
         snap.add("recent_activity_log", eb.peekActivityLogJson());
         return McpAuthAndSessionGuard.toolTextSuccess(snap);
@@ -991,9 +992,9 @@ final class McpWorldAndScriptTools {
         return McpAuthAndSessionGuard.toolTextSuccess(result);
     }
 
-    private JsonObject buildCompactBottleneck(AgentStateService st, JsBrainEngine jb, int recentStmCount,
-                                             StateDiffTracker dt, String diffCursor) {
-        JsonObject b = st.buildCognitiveBottleneckJson(recentStmCount);
+    private JsonObject buildCompactBottleneck(AgentStateService st, JsBrainEngine jb, JsonObject snap,
+                                             int recentStmCount, StateDiffTracker dt, String diffCursor) {
+        JsonObject b = st.buildCognitiveBottleneckJson(recentStmCount, extractNearbyPlayerNames(snap));
         if (jb != null) {
             JsonArray names = new JsonArray();
             for (String id : McpAuthAndSessionGuard.extractLearnedSkillIds(jb)) {
@@ -1006,6 +1007,19 @@ final class McpWorldAndScriptTools {
             }
         }
         return b;
+    }
+
+    private static List<String> extractNearbyPlayerNames(JsonObject snap) {
+        if (snap == null || !snap.has("nearby_players") || !snap.get("nearby_players").isJsonArray()) {
+            return List.of();
+        }
+        List<String> names = new ArrayList<>();
+        for (JsonElement el : snap.getAsJsonArray("nearby_players")) {
+            if (el != null && el.isJsonObject() && el.getAsJsonObject().has("name")) {
+                names.add(el.getAsJsonObject().get("name").getAsString());
+            }
+        }
+        return names;
     }
 
     private static JsonObject buildCompactStatusSummary(
@@ -1098,6 +1112,10 @@ final class McpWorldAndScriptTools {
             if (snap.has("nearby_companions") && snap.get("nearby_companions").isJsonArray()
                     && !snap.getAsJsonArray("nearby_companions").isEmpty()) {
                 w.add("nearby_companions", snap.get("nearby_companions"));
+            }
+            if (snap.has("nearby_players") && snap.get("nearby_players").isJsonArray()
+                    && !snap.getAsJsonArray("nearby_players").isEmpty()) {
+                w.add("nearby_players", snap.get("nearby_players"));
             }
         }
         if (jb != null) {

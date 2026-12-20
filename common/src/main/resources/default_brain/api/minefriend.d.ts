@@ -421,6 +421,20 @@ export interface WorldFacadeApi {
   findDroppedItem(maxDist?: number): EntityView | null;
 }
 
+export interface PlayerView {
+  readonly name: string;
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly distance: number;
+  readonly health: number;
+  readonly mainHand: string;
+  readonly crouching: boolean;
+  readonly flying: boolean;
+  readonly sleeping: boolean;
+  readonly visible: boolean;
+}
+
 export interface PeerView {
   readonly key: string;
   readonly name: string;
@@ -688,6 +702,8 @@ export interface BotContext {
     getRecipesUsingJson(itemIdOrSubstr: string, maxResults: number): string;
     getRecipesByTypeJson(recipeTypeFilter: string, query: string, maxResults: number): string;
     getRecipesByFilterJson(query: string, mode: string, recipeTypeFilter: string, maxResults: number): string;
+    /** Returns up to 8 visible real non-companion human players within maxDist (clamped 1..48m, default 32m). Strict visual LOS enforced. */
+    getNearbyPlayers(maxDist?: number): PlayerView[];
   };
   readonly recipes: {
     getFor(itemIdOrSubstr: string): RecipeInfoView[];
@@ -732,6 +748,8 @@ export interface BotContext {
     readonly drives: { [key: string]: number };
     readonly mood?: { [key: string]: any };
     readonly relationship?: { [key: string]: any };
+    /** Multi-player relationship map (LRU 16 players, primary friend pinned, <=8 keys/512B per player). */
+    readonly relationships?: { [playerName: string]: { [key: string]: any } };
     readonly friendState: any;
     readonly scratchpad: { [key: string]: any };
     readonly recalledLtm: string[];
@@ -743,7 +761,8 @@ export interface BotContext {
     patchDrives(obj: { [key: string]: number }): void;
     setFriendState(obj: any): void;
     patchMood(objOrJson: { [key: string]: any } | string): void;
-    patchRelationship(objOrJson: { [key: string]: any } | string): void;
+    /** Patches legacy `WM.relationship` (or `WM.relationships[playerName]` when `playerName` is passed, mirrored with legacy for primary friend). */
+    patchRelationship(objOrJson: { [key: string]: any } | string, playerName?: string): void;
     getScratch<T = any>(key: string, fallback?: T): T;
     setScratch(key: string, val: any): void;
     pushStm(kind: string, text: string): void;

@@ -71,6 +71,46 @@ public final class BotHardwareBridge {
 
     public record PlacedNotableBlock(long seq, String blockId, int x, int y, int z, long timestampMs) {}
 
+    public static final class PlayerView {
+        public final String name;
+        public final double x;
+        public final double y;
+        public final double z;
+        public final double distance;
+        public final float health;
+        public final String mainHand;
+        public final boolean crouching;
+        public final boolean flying;
+        public final boolean sleeping;
+        public final boolean visible;
+
+        public PlayerView(
+                String name,
+                double x,
+                double y,
+                double z,
+                double distance,
+                float health,
+                String mainHand,
+                boolean crouching,
+                boolean flying,
+                boolean sleeping,
+                boolean visible
+        ) {
+            this.name = name;
+            this.x = x;
+            this.y = y;
+            this.z = z;
+            this.distance = distance;
+            this.health = health;
+            this.mainHand = mainHand;
+            this.crouching = crouching;
+            this.flying = flying;
+            this.sleeping = sleeping;
+            this.visible = visible;
+        }
+    }
+
     public record ActionTelemetrySnapshot(
             Map<String, Long> blocksBroken,
             Map<String, Long> blocksPlaced,

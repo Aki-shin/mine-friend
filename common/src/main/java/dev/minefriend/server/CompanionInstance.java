@@ -216,6 +216,7 @@ public final class CompanionInstance {
         SkinWorkshopService.registerModelPreference(this.displayName, config.isLastSlimArms());
 
         this.agentState = new AgentStateService(workspaceDir);
+        this.agentState.setPrimaryFriendName(this.config.getFriendUsername());
         this.worldMap = new WorldMapService(workspaceDir, sharedWorldMap);
         this.eventBus = new EventBusQueue();
         this.jsBrain = new JsBrainEngine(this.config, this.eventBus);
@@ -525,6 +526,14 @@ public final class CompanionInstance {
 
     private CompanionServerPlayer spawnEntityInstance(MinecraftServer server, boolean isRespawnAfterDeath) {
         ServerPlayer human = ServerCompanionManager.findHumanFriend(server, config);
+        if (human != null && agentState != null) {
+            String cfgFriend = config.getFriendUsername();
+            if (cfgFriend == null || cfgFriend.isBlank()) {
+                agentState.setPrimaryFriendName(human.getGameProfile().getName());
+            } else {
+                agentState.setPrimaryFriendName(cfgFriend);
+            }
+        }
         ServerLevel spawnLevel = (!isRespawnAfterDeath && human != null)
                 ? human.serverLevel()
                 : server.overworld();
@@ -1061,6 +1070,14 @@ public final class CompanionInstance {
         }
 
         ServerPlayer human = ServerCompanionManager.findHumanFriend(server, config);
+        if (human != null && agentState != null) {
+            String cfgFriend = config.getFriendUsername();
+            if (cfgFriend == null || cfgFriend.isBlank()) {
+                agentState.setPrimaryFriendName(human.getGameProfile().getName());
+            } else {
+                agentState.setPrimaryFriendName(cfgFriend);
+            }
+        }
         boolean canLookAtSpeaker = config.isBrainEnabled()
                 && !companion.isGestureActive()
                 && !companion.isUsingItem()

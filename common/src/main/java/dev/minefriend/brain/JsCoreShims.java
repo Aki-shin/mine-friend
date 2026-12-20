@@ -193,10 +193,15 @@ final class JsCoreShims {
                         var payload = typeof objOrJson === "string" ? objOrJson : JSON.stringify(objOrJson || {});
                         bridge.state.patchMoodJson(payload);
                     },
-                    patchRelationship: function(objOrJson) {
+                    patchRelationship: function(objOrJson, playerName) {
                         invalidateWmCache();
                         var payload = typeof objOrJson === "string" ? objOrJson : JSON.stringify(objOrJson || {});
-                        bridge.state.patchRelationshipJson(payload);
+                        if (playerName !== undefined && playerName !== null && String(playerName).trim() !== ""
+                                && typeof bridge.state.patchRelationshipForJson === "function") {
+                            bridge.state.patchRelationshipForJson(String(playerName).trim(), payload);
+                        } else {
+                            bridge.state.patchRelationshipJson(payload);
+                        }
                     },
                     getScratch: function(key, fallback) {
                         var parsed = safeJsonParse(bridge.state.getScratch(String(key)), null);

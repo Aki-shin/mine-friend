@@ -87,7 +87,7 @@ module.exports = {
       ctx.state.patchRelationship({
         company_warmth: social,
         last_seen_gt: gt
-      });
+      }, f.name || undefined);
     }
     return "SUCCESS";
   }

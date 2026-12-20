@@ -280,11 +280,16 @@ final class McpMemoryAndConnectionTools {
                     yield McpAuthAndSessionGuard.toolError("Provide a JSON object in 'meta' for action='" + action + "'.");
                 }
                 try {
+                    String playerArg = McpAuthAndSessionGuard.strArg(args, "player",
+                            McpAuthAndSessionGuard.strArg(args, "name", "")).trim();
                     JsonObject updated = "patch_mood".equals(action)
                             ? mem.patchMoodFromJson(rawJson, true)
-                            : mem.patchRelationshipFromJson(rawJson, true);
+                            : mem.patchRelationshipFromJson(rawJson, playerArg.isEmpty() ? null : playerArg, true);
                     JsonObject res = new JsonObject();
                     res.addProperty("ok", true);
+                    if (!"patch_mood".equals(action) && !playerArg.isEmpty()) {
+                        res.addProperty("player", playerArg);
+                    }
                     res.add("patch_mood".equals(action) ? "mood" : "relationship", updated);
                     yield McpAuthAndSessionGuard.toolTextSuccess(res);
                 } catch (IllegalArgumentException e) {
@@ -610,6 +615,9 @@ final class McpMemoryAndConnectionTools {
                     "allow_slash_commands cannot be modified via MCP; edit mine-friend/config.json manually on the server.");
         }
         applyCommonConfigArgs(targetCfg, args);
+        if (comp != null && comp.getAgentState() != null && args.has("friend_username") && !args.get("friend_username").isJsonNull()) {
+            comp.getAgentState().setPrimaryFriendName(targetCfg.getFriendUsername());
+        }
 
         return switch (action) {
             case "respawn_companion" -> {

@@ -387,7 +387,11 @@ final class McpAuthAndSessionGuard {
     }
 
     JsonObject buildEnrichedBottleneck(AgentStateService st, JsBrainEngine jb, int recentStmCount) {
-        JsonObject b = st.buildCognitiveBottleneckJson(recentStmCount);
+        return buildEnrichedBottleneck(st, jb, recentStmCount, List.of());
+    }
+
+    JsonObject buildEnrichedBottleneck(AgentStateService st, JsBrainEngine jb, int recentStmCount, List<String> nearbyPlayers) {
+        JsonObject b = st.buildCognitiveBottleneckJson(recentStmCount, nearbyPlayers);
         if (jb != null) {
             b.add("learned_skills", jb.buildLearnedSkillsCatalogJson());
         }
