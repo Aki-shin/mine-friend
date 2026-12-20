@@ -92,6 +92,7 @@ public interface ClientBridge {
             int entityId, int afterTicks,
             int slot, int mouseButton, String clickMode,
             String query, String mode, String recipeType, int maxResults,
+            String modIdFilter, String tagFilter,
             boolean includeFluids
     ) throws Exception;
 

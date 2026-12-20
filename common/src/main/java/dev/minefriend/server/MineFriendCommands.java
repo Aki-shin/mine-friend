@@ -10,6 +10,7 @@ import net.minecraft.commands.Commands;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.level.GameType;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -42,6 +43,16 @@ public final class MineFriendCommands {
                         .then(Commands.argument("companion", StringArgumentType.word())
                                 .suggests(MineFriendCommands::suggestCompanionsAndAll)
                                 .executes(ctx -> executeSetPaused(ctx.getSource(), StringArgumentType.getString(ctx, "companion"), false))))
+                .then(Commands.literal("gamemode")
+                        .requires(MineFriendCommands::canChangeGameMode)
+                        .then(Commands.argument("companion", StringArgumentType.word())
+                                .suggests(MineFriendCommands::suggestCompanionsAndAllForOp)
+                                .then(Commands.argument("mode", StringArgumentType.word())
+                                        .suggests(MineFriendCommands::suggestAllowedGameModes)
+                                        .executes(ctx -> executeGameMode(
+                                                ctx.getSource(),
+                                                StringArgumentType.getString(ctx, "companion"),
+                                                StringArgumentType.getString(ctx, "mode"))))))
         );
     }
 
@@ -64,6 +75,38 @@ public final class MineFriendCommands {
             }
         }
         return false;
+    }
+
+    private static boolean canChangeGameMode(CommandSourceStack src) {
+        return !(src.getEntity() instanceof CompanionServerPlayer) && src.hasPermission(2);
+    }
+
+    private static CompletableFuture<Suggestions> suggestCompanionsForOp(com.mojang.brigadier.context.CommandContext<CommandSourceStack> ctx, SuggestionsBuilder builder) {
+        if (!canChangeGameMode(ctx.getSource())) {
+            return builder.buildFuture();
+        }
+        ServerCompanionManager mgr = getManager();
+        if (mgr != null) {
+            for (CompanionInstance inst : mgr.getLoadedCompanions()) {
+                builder.suggest(inst.getCurrentIdentityName());
+            }
+        }
+        return builder.buildFuture();
+    }
+
+    private static CompletableFuture<Suggestions> suggestCompanionsAndAllForOp(com.mojang.brigadier.context.CommandContext<CommandSourceStack> ctx, SuggestionsBuilder builder) {
+        if (!canChangeGameMode(ctx.getSource())) {
+            return builder.buildFuture();
+        }
+        builder.suggest("all");
+        return suggestCompanionsForOp(ctx, builder);
+    }
+
+    private static CompletableFuture<Suggestions> suggestAllowedGameModes(com.mojang.brigadier.context.CommandContext<CommandSourceStack> ctx, SuggestionsBuilder builder) {
+        builder.suggest("survival");
+        builder.suggest("creative");
+        builder.suggest("adventure");
+        return builder.buildFuture();
     }
 
     private static CompletableFuture<Suggestions> suggestCompanions(com.mojang.brigadier.context.CommandContext<CommandSourceStack> ctx, SuggestionsBuilder builder) {
@@ -123,8 +166,14 @@ public final class MineFriendCommands {
             String pos = bot != null
                     ? String.format("(%.1f, %.1f, %.1f)", bot.getX(), bot.getY(), bot.getZ())
                     : "offline";
+            String mode = bot != null
+                    ? bot.gameMode.getGameModeForPlayer().getName()
+                    : inst.getConfig().getDefaultGameMode();
+            String flyingPart = (bot != null && bot.getAbilities().flying) ? " | flying=true" : "";
             String msg = inst.getCurrentIdentityName()
                     + " | joined=" + inst.isJoinedInSession()
+                    + " | mode=" + mode
+                    + flyingPart
                     + " | brain=" + (inst.getJsBrain().isBrainEnabled() ? "running" : "paused")
                     + " | branch=" + inst.getJsBrain().getActiveBranchName()
                     + " | queue=" + inst.getJsBrain().getTaskQueueSize()
@@ -158,6 +207,43 @@ public final class MineFriendCommands {
         }
         if (changed == 0) {
             src.sendFailure(Component.literal("No matching accessible companion to " + (paused ? "pause" : "resume") + "."));
+            return 0;
+        }
+        return changed;
+    }
+
+    private static int executeGameMode(CommandSourceStack src, String targetArg, String modeArg) {
+        if (!canChangeGameMode(src)) {
+            src.sendFailure(Component.literal("Operator permission level 2 is required to change companion game mode."));
+            return 0;
+        }
+        ServerCompanionManager mgr = getManager();
+        if (mgr == null) {
+            src.sendFailure(Component.literal("MineFriend runtime is not initialized."));
+            return 0;
+        }
+        String cleanMode = modeArg == null ? "" : modeArg.trim().toLowerCase(java.util.Locale.ROOT);
+        GameType targetMode = switch (cleanMode) {
+            case "survival" -> GameType.SURVIVAL;
+            case "creative" -> GameType.CREATIVE;
+            case "adventure" -> GameType.ADVENTURE;
+            default -> null;
+        };
+        if (targetMode == null) {
+            src.sendFailure(Component.literal("Invalid game mode '" + modeArg + "'. Allowed: survival, creative, adventure."));
+            return 0;
+        }
+        String actor = src.getEntity() instanceof ServerPlayer sp ? sp.getGameProfile().getName() : "console";
+        int changed = 0;
+        for (CompanionInstance inst : findMatching(mgr, targetArg)) {
+            inst.applyOperatorGameMode(targetMode, actor);
+            String state = inst.hasLivingCompanion() ? "updated live + saved" : "saved for next spawn/respawn";
+            src.sendSuccess(() -> Component.literal(
+                    "MineFriend: " + inst.getCurrentIdentityName() + " mode -> " + targetMode.getName() + " (" + state + ")."), false);
+            changed++;
+        }
+        if (changed == 0) {
+            src.sendFailure(Component.literal("No matching companion found for '" + targetArg + "'."));
             return 0;
         }
         return changed;

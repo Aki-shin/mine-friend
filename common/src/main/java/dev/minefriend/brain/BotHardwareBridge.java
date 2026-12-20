@@ -961,6 +961,23 @@ public final class BotHardwareBridge {
             return raycastFromEntity(tickState.player, tickState.level, maxDist, includeFluids);
         }
         public boolean isOnGround() { return tickState.player != null && tickState.player.onGround(); }
+        public String getGameMode() { return WorldSnapshotService.resolveGameModeName(tickState.player); }
+        public boolean isCreative() { return tickState.player != null && tickState.player.isCreative(); }
+        public boolean mayFly() { return tickState.player != null && tickState.player.getAbilities().mayfly; }
+        public boolean isFlying() { return tickState.player != null && tickState.player.getAbilities().flying; }
+        public boolean isInvulnerable() {
+            return tickState.player != null && (tickState.player.getAbilities().invulnerable || tickState.player.isInvulnerable());
+        }
+        public double getHeightAboveGround() {
+            if (tickState.level == null || tickState.player == null) return 0.0;
+            return WorldSnapshotService.computeHeightAboveGround(tickState.level, tickState.player, 64);
+        }
+        public double getBlockInteractionRange() {
+            return tickState.player != null ? tickState.player.blockInteractionRange() : 4.5;
+        }
+        public double getEntityInteractionRange() {
+            return tickState.player != null ? tickState.player.entityInteractionRange() : 3.0;
+        }
         public boolean isSleeping() { return tickState.player != null && tickState.player.isSleeping(); }
         public int getTimeSinceRest() {
             return (tickState.player instanceof CompanionServerPlayer sp) ? sp.getTimeSinceRestTicks() : 0;

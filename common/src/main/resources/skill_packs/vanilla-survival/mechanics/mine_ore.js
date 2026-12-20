@@ -46,6 +46,10 @@ function findFirstReachable(ctx, blockFilter, radius) {
 
 module.exports = {
   tick: function(ctx, params) {
+    if (ctx.self.creative && !(params && params.allowCreative)) {
+      ctx.events.notifyOnce("creative_no_drops", "Skipping survival mine_ore in Creative mode (blocks drop no items).", 60);
+      return Status.FAILURE;
+    }
     var blockFilter = params.block || "_ore";
     var radius = params.radius || 16;
 
@@ -95,6 +99,13 @@ module.exports = {
 
     approachTicks = 0;
     ctx.move.stop();
+    if (typeof ctx.sensors.canBreakWithHeldItem === "function" && !ctx.sensors.canBreakWithHeldItem(ore.x, ore.y, ore.z)) {
+      ctx.motor.inv.equipBestToolFor(ctx, ore.x, ore.y, ore.z, 2);
+      if (!ctx.sensors.canBreakWithHeldItem(ore.x, ore.y, ore.z)) {
+        blackboard.markUnreachable(ore.x, ore.y, ore.z, 90000);
+        return Status.RUNNING;
+      }
+    }
     var broken = ctx.hands.mineBlock(ore.x, ore.y, ore.z);
     if (broken) {
       ctx.events.logActivity("Mined " + ore.id + " at (" + ore.x + ", " + ore.y + ", " + ore.z + ")");

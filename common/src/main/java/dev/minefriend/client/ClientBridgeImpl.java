@@ -480,6 +480,7 @@ public final class ClientBridgeImpl implements ClientBridge {
             int entityId, int afterTicks,
             int slot, int mouseButton, String clickMode,
             String query, String mode, String recipeType, int maxResults,
+            String modIdFilter, String tagFilter,
             boolean includeFluids
     ) throws Exception {
         if ("probe_block_interaction".equals(action)) {
@@ -510,6 +511,12 @@ public final class ClientBridgeImpl implements ClientBridge {
                         throw new IllegalStateException("Bot is not currently inside a world.");
                     }
                     yield ModdedInspectorService.listRecipeTypes(mc.level.getRecipeManager());
+                }
+                case "search_items" -> {
+                    if (mc.level == null) {
+                        throw new IllegalStateException("Bot is not currently inside a world.");
+                    }
+                    yield ModdedInspectorService.searchItems(mc.level, query, modIdFilter, tagFilter, maxResults);
                 }
                 default -> throw new IllegalArgumentException("Unsupported inspect_modded_content action: " + action);
             };

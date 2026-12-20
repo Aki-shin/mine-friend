@@ -4,6 +4,10 @@ var activeFleeId = -1;
 
 module.exports = {
   tick: function(ctx, params) {
+    if (ctx.self.creative) {
+      activeFleeId = -1;
+      return Status.FAILURE;
+    }
     var safeDist = (params && params.safeDist) ? params.safeDist : 10.5;
     var creeper = ctx.threats.byType("creeper", safeDist);
     if (!creeper) {

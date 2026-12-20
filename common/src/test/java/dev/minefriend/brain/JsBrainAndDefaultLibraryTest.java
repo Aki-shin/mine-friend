@@ -1107,6 +1107,11 @@ class JsBrainAndDefaultLibraryTest {
             double ageWhilePaused = engine.getCurrentTaskAgeSec();
             assertEquals(ageAtPause, ageWhilePaused, 0.05);
             engine.onResume();
+
+            // 5. Windows-illegal ':' in branch/label names must not throw InvalidPathException
+            org.junit.jupiter.api.Assertions.assertDoesNotThrow(() -> engine.recordSkillStall("clear_treetops:ne_grove_7", "stall"));
+            org.junit.jupiter.api.Assertions.assertDoesNotThrow(() -> engine.recordSkillStall("skills/clear_treetops:ne_grove_7", "stall"));
+            org.junit.jupiter.api.Assertions.assertDoesNotThrow(engine::reconcileSkillStatsWithWorkspace);
         } finally {
             engine.shutdown();
         }

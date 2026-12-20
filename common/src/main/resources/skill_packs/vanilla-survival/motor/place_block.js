@@ -141,7 +141,11 @@ function mineAt(ctx, x, y, z) {
   if (isUnknownBlockId(curId)) return false;
   if (isReplaceableAt(ctx, x, y, z)) return true;
   inv.equipBestToolFor(ctx, x, y, z, 2);
-  if (ctx.sensors.getEffectiveDestroySpeed(ctx.self.selectedSlot, x, y, z) <= 0.0
+  if (typeof ctx.sensors.canBreakWithHeldItem === "function" && !ctx.sensors.canBreakWithHeldItem(x, y, z)) {
+    return false;
+  }
+  if (!ctx.self.creative
+      && ctx.sensors.getEffectiveDestroySpeed(ctx.self.selectedSlot, x, y, z) <= 0.0
       && ctx.sensors.getEffectiveDestroySpeed(-1, x, y, z) <= 0.0) {
     return false;
   }

@@ -118,6 +118,43 @@ function pathToStatus(ctx, tx, ty, tz, sprint, stopDist) {
   var gz = Math.floor(tz);
   var goalShifted = !cachedGoal || distSq3(cachedGoal.x, cachedGoal.y, cachedGoal.z, gx, gy, gz) > 4.0;
 
+  if (ctx.self.flying) {
+    currentPath = [];
+    ticksSinceRepath = 999;
+    var fdx = tx - ctx.self.x;
+    var fdy = ty - ctx.self.y;
+    var fdz = tz - ctx.self.z;
+    var flyUp = fdy > 0.35;
+    var flyDown = fdy < -0.35;
+    if (!progressAnchor) {
+      progressAnchor = { x: ctx.self.x, y: ctx.self.y, z: ctx.self.z };
+      noProgressTicks = 0;
+    } else {
+      var flyMovedSq = horizDistSq(ctx.self.x, ctx.self.z, progressAnchor.x, progressAnchor.z);
+      var flyMovedVert = Math.abs(ctx.self.y - progressAnchor.y) >= 0.9;
+      if (flyMovedSq >= 0.64 || flyMovedVert) {
+        progressAnchor = { x: ctx.self.x, y: ctx.self.y, z: ctx.self.z };
+        noProgressTicks = 0;
+        stuckFlag = false;
+      } else {
+        noProgressTicks += 1;
+        if (noProgressTicks >= 40) {
+          stuckFlag = true;
+          noProgressTicks = 0;
+          progressAnchor = null;
+          ctx.raw.clearControls();
+          return "STUCK";
+        }
+      }
+    }
+    if (Math.sqrt(fdx * fdx + fdz * fdz) < 0.25) {
+      ctx.raw.setControls(0.0, 0.0, flyUp, flyDown, false);
+    } else {
+      steerWorldDirection(ctx, fdx, fdz, flyUp, flyDown, !!sprint);
+    }
+    return "MOVING";
+  }
+
   if (goalShifted || !currentPath || currentPath.length === 0 || ticksSinceRepath >= 14) {
     currentPath = ctx.nav.computePath(tx, ty, tz, 2200, Math.max(1.2, stopD));
     pathIndex = 0;
@@ -254,7 +291,7 @@ function awayFrom(ctx, threatX, threatY, threatZ, sprint) {
       return;
     }
   }
-  steerWorldDirection(ctx, awayX, awayZ, ctx.self.inWater, true, false);
+  steerWorldDirection(ctx, awayX, awayZ, ctx.self.inWater, !ctx.self.flying, false);
 }
 
 function orbit(ctx, cx, cy, cz, desiredRadius, fast) {

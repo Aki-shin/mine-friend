@@ -61,28 +61,30 @@ module.exports = {
     var fx = Math.floor(numOr(ctx.self.x, 0));
     var fy = Math.floor(numOr(ctx.self.y, 64));
     var fz = Math.floor(numOr(ctx.self.z, 0));
-
-    // 1. Urgent air rescue if submerged & running low on breath
-    if (ctx.self.underWater && numOr(ctx.self.airSupply, 300) <= 90) {
-      ctx.raw.setControls(0.25, 0.0, true, false, false);
-      return "RUNNING";
-    }
-
-    // 2. Escape lava or hazardous block under/around feet
-    if (ctx.self.inLava || ctx.nav.isHazard(fx, fy, fz)) {
-      if (!trySafeStepAway(ctx, fx + 0.5, fz + 0.5, true)) {
-        ctx.raw.setControls(0.8, 0.0, true, false, true);
-      }
-      return "RUNNING";
-    }
-
-    // 3. Urgent dodge away from recent attacker only when idle or hurt (<35% HP)
     var qSize = (ctx.queue && typeof ctx.queue.size === "function") ? ctx.queue.size() : 0;
-    var lowHp = numOr(ctx.self.health, 20) < numOr(ctx.self.maxHealth, 20) * 0.35;
-    var dmg = ctx.self.lastDamage;
-    if (dmg && numOr(dmg.ageMs, 99999) <= 1500 && numOr(dmg.attackerId, -1) >= 0 && (qSize === 0 || lowHp)) {
-      if (trySafeStepAway(ctx, numOr(dmg.attackerX, fx), numOr(dmg.attackerZ, fz), true)) {
+
+    if (!ctx.self.creative) {
+      // 1. Urgent air rescue if submerged & running low on breath
+      if (ctx.self.underWater && numOr(ctx.self.airSupply, 300) <= 90) {
+        ctx.raw.setControls(0.25, 0.0, true, false, false);
         return "RUNNING";
+      }
+
+      // 2. Escape lava or hazardous block under/around feet
+      if (ctx.self.inLava || ctx.nav.isHazard(fx, fy, fz)) {
+        if (!trySafeStepAway(ctx, fx + 0.5, fz + 0.5, true)) {
+          ctx.raw.setControls(0.8, 0.0, true, false, true);
+        }
+        return "RUNNING";
+      }
+
+      // 3. Urgent dodge away from recent attacker only when idle or hurt (<35% HP)
+      var lowHp = numOr(ctx.self.health, 20) < numOr(ctx.self.maxHealth, 20) * 0.35;
+      var dmg = ctx.self.lastDamage;
+      if (dmg && numOr(dmg.ageMs, 99999) <= 1500 && numOr(dmg.attackerId, -1) >= 0 && (qSize === 0 || lowHp)) {
+        if (trySafeStepAway(ctx, numOr(dmg.attackerX, fx), numOr(dmg.attackerZ, fz), true)) {
+          return "RUNNING";
+        }
       }
     }
 

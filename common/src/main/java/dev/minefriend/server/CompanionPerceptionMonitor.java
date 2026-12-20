@@ -472,9 +472,11 @@ public final class CompanionPerceptionMonitor {
 
         ServerLevel level = bot.serverLevel();
         var box = bot.getBoundingBox().inflate(16.0);
+        boolean invulnOrCreative = bot.isCreative() || bot.getAbilities().invulnerable;
         List<Mob> mobs = new ArrayList<>(level.getEntitiesOfClass(Mob.class, box,
                 m -> m.isAlive() && !m.isInvisibleTo(bot)
-                        && (m.getTarget() == bot || (m instanceof Enemy && !(m instanceof NeutralMob nm && nm.getTarget() == null)))));
+                        && (m.getTarget() == bot
+                            || (!invulnOrCreative && m instanceof Enemy && !(m instanceof NeutralMob nm && nm.getTarget() == null)))));
         mobs.sort(Comparator.comparingDouble(bot::distanceToSqr));
         int checked = 0;
         for (Mob mob : mobs) {

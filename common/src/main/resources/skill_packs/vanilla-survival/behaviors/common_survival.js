@@ -3,7 +3,7 @@ const { selector, when, use } = require("core/bt");
 function commonSurvival(opts) {
   const cfg = opts || {};
   return selector("common_survival", [
-    when(ctx => ctx.self.underWater, function swimSurface(ctx) {
+    when(ctx => !ctx.self.creative && ctx.self.underWater, function swimSurface(ctx) {
       ctx.move.swimUp();
       return "RUNNING";
     }),

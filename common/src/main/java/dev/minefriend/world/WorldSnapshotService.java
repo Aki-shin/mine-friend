@@ -7,6 +7,7 @@ import dev.minefriend.server.CompanionServerPlayer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.tags.FluidTags;
 import net.minecraft.world.effect.MobEffectCategory;
 import net.minecraft.world.effect.MobEffectInstance;
@@ -120,6 +121,19 @@ public final class WorldSnapshotService {
         self.add("armor", armor);
         self.addProperty("armor_value", player.getArmorValue());
         self.addProperty("xp_level", player.experienceLevel);
+        self.addProperty("game_mode", resolveGameModeName(player));
+        self.addProperty("is_creative", player.isCreative());
+        self.addProperty("may_fly", player.getAbilities().mayfly);
+        if (player.getAbilities().flying) {
+            self.addProperty("flying", true);
+        }
+        self.addProperty("on_ground", player.onGround());
+        if (!player.onGround()) {
+            double hag = computeHeightAboveGround(level, player, 64);
+            if (hag >= 0.0) {
+                self.addProperty("height_above_ground", round1(hag));
+            }
+        }
         self.addProperty("in_lava", player.isInLava());
         self.addProperty("on_fire", player.isOnFire());
         self.addProperty("sleeping", player.isSleeping());
@@ -464,6 +478,17 @@ public final class WorldSnapshotService {
         if (friend.isSpectator() || friend.isInvisibleTo(bot)) return false;
         if (bot.distanceToSqr(friend) > 48.0 * 48.0) return false;
         return hasVisualEntityLos(botLevel, bot, friend);
+    }
+
+    public static String resolveGameModeName(Player player) {
+        if (player == null) return "survival";
+        if (player instanceof ServerPlayer sp) {
+            return sp.gameMode.getGameModeForPlayer().getName();
+        }
+        if (player.isSpectator()) return "spectator";
+        if (player.isCreative()) return "creative";
+        if (!player.getAbilities().mayBuild) return "adventure";
+        return "survival";
     }
 
     public static double computeHeightAboveGround(Level level, Entity entity, int maxDepth) {

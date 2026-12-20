@@ -489,7 +489,22 @@ final class McpMemoryAndConnectionTools {
         };
     }
 
+    static String checkRestrictedConnectionArgs(JsonObject args) {
+        if (args == null) return null;
+        if (args.has("allow_slash_commands") && !args.get("allow_slash_commands").isJsonNull()) {
+            return "allow_slash_commands cannot be modified via MCP; edit mine-friend/config.json manually on the server.";
+        }
+        if (args.has("default_game_mode") && !args.get("default_game_mode").isJsonNull()) {
+            return "default_game_mode cannot be modified via MCP; use /minefriend gamemode as an operator or edit mine-friend/config.json on the server.";
+        }
+        return null;
+    }
+
     JsonObject callManageConnection(String sessionId, JsonObject args) throws Exception {
+        String restrictedErr = checkRestrictedConnectionArgs(args);
+        if (restrictedErr != null) {
+            return McpAuthAndSessionGuard.toolError(restrictedErr);
+        }
         if (runtime == null || runtime.getConfig() == null) {
             JsonObject mock = new JsonObject();
             mock.addProperty("ok", true);
@@ -611,10 +626,6 @@ final class McpMemoryAndConnectionTools {
 
         CompanionInstance comp = guard.resolveCompanion(sessionId, args, false, true);
         MineFriendConfig targetCfg = comp != null ? comp.getConfig() : rootCfg;
-        if (args.has("allow_slash_commands") && !args.get("allow_slash_commands").isJsonNull()) {
-            return McpAuthAndSessionGuard.toolError(
-                    "allow_slash_commands cannot be modified via MCP; edit mine-friend/config.json manually on the server.");
-        }
         applyCommonConfigArgs(targetCfg, args);
         if (args.has("friend_username") && !args.get("friend_username").isJsonNull()) {
             AgentStateService targetState = comp != null ? comp.getAgentState() : runtime.getAgentState();
@@ -653,6 +664,7 @@ final class McpMemoryAndConnectionTools {
                 s.addProperty("local_server_running", spServerOpen);
                 s.addProperty("auth_enforced", rootCfg.isAuthEnforced());
                 s.addProperty("allow_slash_commands", targetCfg.isAllowSlashCommands());
+                s.addProperty("default_game_mode", targetCfg.getDefaultGameMode());
                 s.addProperty("show_overhead_status", targetCfg.isShowOverheadStatus());
                 s.addProperty("auto_rejoin_on_server_start", targetCfg.isAutoRejoinOnServerStart());
                 if (comp != null) {

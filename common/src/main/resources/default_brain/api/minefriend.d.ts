@@ -516,6 +516,21 @@ export interface BotContext {
     getLastDamage(): LastDamageView | null;
     raycastLook(maxDist: number, includeFluids?: boolean): LookHitView;
     readonly onGround: boolean;
+    readonly gameMode: string;
+    readonly creative: boolean;
+    readonly flying: boolean;
+    readonly invulnerable: boolean;
+    readonly heightAboveGround: number;
+    readonly blockInteractionRange: number;
+    readonly entityInteractionRange: number;
+    getGameMode(): string;
+    isCreative(): boolean;
+    mayFly(): boolean;
+    isFlying(): boolean;
+    isInvulnerable(): boolean;
+    getHeightAboveGround(): number;
+    getBlockInteractionRange(): number;
+    getEntityInteractionRange(): number;
     readonly sleeping: boolean;
     readonly timeSinceRest: number;
     readonly hasRespawnBed: boolean;
@@ -601,6 +616,10 @@ export interface BotContext {
     dismount(): void;
     startFallFlying(): boolean;
     stopFallFlying(): void;
+    /** Toggle creative/modded flight when ctx.self.mayFly() is true. */
+    setFlying(flying: boolean): boolean;
+    /** Server-side Creative-only palette setter (slots 0..40, optional 1.21.1 DataComponentPatch JSON). Returns false in Survival or for blocked operator items. */
+    creativeSetSlot(slot: number, itemId: string, count: number, componentsJson?: string): boolean;
     setSwimming(swimming: boolean): void;
     clickContainerSlot(slotIndex: number, mouseButton: number, clickMode: "pickup" | "quick_move" | "swap" | "clone" | "throw" | "quick_craft" | "pickup_all"): boolean;
     clickMenuButton(buttonId: number): boolean;
@@ -695,6 +714,9 @@ export interface BotContext {
     getDestroySpeed(invSlot: number, x: number, y: number, z: number): number;
     canHarvestWith(invSlot: number, x: number, y: number, z: number): boolean;
     canHarvestBlock(x: number, y: number, z: number): boolean;
+    canAttackBlockWith(invSlot: number, x: number, y: number, z: number): boolean;
+    canBreakWithHeldItem(x: number, y: number, z: number): boolean;
+    /** Returns destroy progress per 20Hz tick (0.0..1.0, NOT raw tool speed multiplier >1). Returns 1.0 for Creative breakable blocks, 0.0 for restricted/sword-in-creative. */
     getEffectiveDestroySpeed(invSlot: number, x: number, y: number, z: number): number;
     hasAmmoForWeapon(weaponSlot: number): boolean;
     getRecipeEpoch(): number;

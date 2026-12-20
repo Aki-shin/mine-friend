@@ -140,7 +140,7 @@ class PersistenceAndSecurityTest {
         String initReply = McpStdioBridge.handleOfflineRpc(nestedIdReq, "http://127.0.0.1:25580/mcp", "{\"tools\":[]}");
         JsonObject initJson = JsonParser.parseString(initReply).getAsJsonObject();
         assertEquals(42, initJson.get("id").getAsInt());
-        assertEquals("3.7.0", initJson.getAsJsonObject("result").getAsJsonObject("serverInfo").get("version").getAsString());
+        assertEquals(EmbeddedMcpServer.MOD_VERSION, initJson.getAsJsonObject("result").getAsJsonObject("serverInfo").get("version").getAsString());
         assertEquals("2024-11-05", initJson.getAsJsonObject("result").get("protocolVersion").getAsString());
 
         String callReply = McpStdioBridge.handleOfflineRpc(
@@ -315,7 +315,7 @@ class PersistenceAndSecurityTest {
                     java.net.http.HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
             assertEquals(200, healthResp.statusCode());
             JsonObject healthJson = JsonParser.parseString(healthResp.body()).getAsJsonObject();
-            assertEquals("3.7.0", healthJson.get("version").getAsString());
+            assertEquals(EmbeddedMcpServer.MOD_VERSION, healthJson.get("version").getAsString());
             assertFalse(healthJson.get("boot_id").getAsString().isBlank());
             assertFalse(healthJson.get("world_open").getAsBoolean());
 
@@ -599,6 +599,47 @@ class PersistenceAndSecurityTest {
         nonPrimText.addProperty("target", "brain");
         nonPrimText.add("text", new JsonObject());
         assertThrows(IllegalArgumentException.class, () -> McpMemoryAndConnectionTools.validateAndBuildSignalData(nonPrimText));
+    }
+
+    @Test
+    void defaultGameModeWhitelistInheritanceAndMcpEarlyRejection(@TempDir Path tmp) throws Exception {
+        Path rootDir = tmp.resolve("gm_srv");
+        MineFriendConfig rootCfg = MineFriendConfig.load(rootDir);
+        assertEquals("survival", rootCfg.getDefaultGameMode());
+        assertEquals("survival", MineFriendConfig.sanitizeGameMode("spectator"));
+        assertEquals("survival", MineFriendConfig.sanitizeGameMode("invalid_mode"));
+        assertEquals("creative", MineFriendConfig.sanitizeGameMode("  CREATIVE "));
+        assertEquals("adventure", MineFriendConfig.sanitizeGameMode("Adventure"));
+
+        rootCfg.setDefaultGameMode("creative");
+        assertEquals("creative", rootCfg.getDefaultGameMode());
+        MineFriendConfig compCfg = MineFriendConfig.loadCompanion(rootDir.resolve("mine-friend/companions/nova"), rootCfg);
+        assertEquals("creative", compCfg.getDefaultGameMode());
+
+        // Direct config.json tampering with "spectator" must sanitize back to "survival"
+        Path tampered = rootDir.resolve("mine-friend/config.json");
+        JsonObject raw = JsonParser.parseString(Files.readString(tampered, StandardCharsets.UTF_8)).getAsJsonObject();
+        raw.addProperty("defaultGameMode", "spectator");
+        Files.writeString(tampered, raw.toString(), StandardCharsets.UTF_8);
+        assertEquals("survival", MineFriendConfig.load(rootDir).getDefaultGameMode());
+
+        // MCP must reject default_game_mode and allow_slash_commands on every action (before early returns)
+        McpMemoryAndConnectionTools tools = new McpMemoryAndConnectionTools(null, null);
+        for (String act : java.util.List.of("join_world", "authenticate", "configure", "list_companions", "connect")) {
+            JsonObject gmArg = new JsonObject();
+            gmArg.addProperty("action", act);
+            gmArg.addProperty("default_game_mode", "creative");
+            JsonObject gmRes = tools.callManageConnection("sid", gmArg);
+            assertTrue(gmRes.has("isError") && gmRes.get("isError").getAsBoolean(),
+                    "Expected default_game_mode rejection on action=" + act + ", got: " + gmRes);
+
+            JsonObject cmdArg = new JsonObject();
+            cmdArg.addProperty("action", act);
+            cmdArg.addProperty("allow_slash_commands", true);
+            JsonObject cmdRes = tools.callManageConnection("sid", cmdArg);
+            assertTrue(cmdRes.has("isError") && cmdRes.get("isError").getAsBoolean(),
+                    "Expected allow_slash_commands rejection on action=" + act + ", got: " + cmdRes);
+        }
     }
 
     @Test

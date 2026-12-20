@@ -18,6 +18,7 @@ import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.vehicle.Boat;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.portal.DimensionTransition;
 import net.minecraft.world.phys.Vec3;
 
@@ -118,6 +119,39 @@ public final class CompanionServerPlayer extends ServerPlayer {
 
     public void stopElytra() {
         this.stopFallFlying();
+    }
+
+    public boolean setCreativeFlying(boolean flying) {
+        if (this.isDeadOrDying() || this.isPassenger()) {
+            return false;
+        }
+        if (flying && !this.getAbilities().mayfly) {
+            return false;
+        }
+        if (flying) {
+            this.stopFallFlying();
+            this.resetFallDistance();
+        }
+        this.getAbilities().flying = flying;
+        this.onUpdateAbilities();
+        return true;
+    }
+
+    @Override
+    public boolean setGameMode(GameType gameMode) {
+        boolean wasCreative = this.isCreative();
+        boolean wasFlying = this.getAbilities().flying;
+        boolean changed = super.setGameMode(gameMode);
+        if (changed) {
+            if (!this.getAbilities().mayfly && this.getAbilities().flying && !this.isSpectator()) {
+                this.getAbilities().flying = false;
+                this.onUpdateAbilities();
+            }
+            if ((wasCreative || wasFlying) && !this.getAbilities().flying) {
+                this.resetFallDistance();
+            }
+        }
+        return changed;
     }
 
     public void swapHands() {
@@ -339,12 +373,46 @@ public final class CompanionServerPlayer extends ServerPlayer {
             return;
         }
 
-        float mult = sneakInput ? 0.3f : 1.0f;
         boolean usingItem = this.isUsingItem();
+        if (this.getAbilities().flying && !this.getAbilities().mayfly && !this.isSpectator()) {
+            this.getAbilities().flying = false;
+            this.onUpdateAbilities();
+            this.resetFallDistance();
+        }
+        boolean creativeFlying = this.getAbilities().flying && !this.isPassenger();
+        if (creativeFlying && this.onGround() && sneakInput && !jumpInput) {
+            this.getAbilities().flying = false;
+            this.onUpdateAbilities();
+            creativeFlying = false;
+        }
+
+        if (creativeFlying) {
+            float mult = usingItem ? 0.2f : 1.0f;
+            boolean canSprint = sprintInput && forwardInput > 0.1f && !sneakInput && !usingItem;
+            this.setShiftKeyDown(sneakInput);
+            this.setSprinting(canSprint);
+            this.setJumping(false);
+
+            int vert = (jumpInput ? 1 : 0) - (sneakInput ? 1 : 0);
+            if (vert != 0) {
+                double vyAdd = vert * (double) this.getAbilities().getFlyingSpeed() * 3.0;
+                this.setDeltaMovement(this.getDeltaMovement().add(0.0, vyAdd, 0.0));
+            }
+            this.resetFallDistance();
+
+            float baseSpeed = (float) this.getAttributeValue(Attributes.MOVEMENT_SPEED);
+            this.setSpeed(baseSpeed);
+            this.zza = forwardInput * mult;
+            this.xxa = leftInput * mult;
+            return;
+        }
+
+        float mult = sneakInput ? 0.3f : 1.0f;
         if (usingItem) {
             mult *= 0.2f;
         }
-        boolean canSprint = sprintInput && forwardInput > 0.1f && !sneakInput && !usingItem && this.getFoodData().getFoodLevel() > 6;
+        boolean canSprint = sprintInput && forwardInput > 0.1f && !sneakInput && !usingItem
+                && (this.getFoodData().getFoodLevel() > 6 || this.getAbilities().mayfly);
         this.setShiftKeyDown(sneakInput);
         this.setSprinting(canSprint);
         this.setJumping(jumpInput);
@@ -408,7 +476,9 @@ public final class CompanionServerPlayer extends ServerPlayer {
         this.yo = this.getY();
         this.zo = this.getZ();
         this.doTick();
-        if (!this.isPassenger() && !this.isDeadOrDying()) {
+        if (this.getAbilities().flying) {
+            this.resetFallDistance();
+        } else if (!this.isPassenger() && !this.isDeadOrDying()) {
             this.doCheckFallDamage(this.getX() - preX, this.getY() - preY, this.getZ() - preZ, this.onGround());
         }
         this.serverLevel().getChunkSource().move(this);

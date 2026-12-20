@@ -34,7 +34,7 @@ import java.util.concurrent.ConcurrentHashMap;
 public final class DefaultBrainLibrary {
 
     public static final String MANIFEST_FILE = ".core_manifest.json";
-    public static final String MANIFEST_VERSION = "3.7.0";
+    public static final String MANIFEST_VERSION = "3.8.0";
     private static final Gson PRETTY_GSON = new GsonBuilder().setPrettyPrinting().create();
 
     public record ManifestState(

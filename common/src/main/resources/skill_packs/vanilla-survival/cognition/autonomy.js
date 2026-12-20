@@ -23,6 +23,9 @@ function isPassiveIntention(wm) {
 
 function collectNeeds(ctx) {
   var needs = [];
+  if (ctx.self.creative) {
+    return needs;
+  }
   var slots = ctx.sensors.getInventorySlots();
   var hasPick = false;
   var hasAxe = false;
@@ -90,7 +93,7 @@ module.exports = {
     if (now - bootedAtMs < warmupMs) return;
     if (now - lastImpulseMs < cooldownMs) return;
 
-    var threatNear = ctx.sensors.scanEntities("monster", 16.0, true, 1).length > 0;
+    var threatNear = !ctx.self.creative && ctx.sensors.scanEntities("monster", 16.0, true, 1).length > 0;
     if (threatNear) return;
 
     var wm = ctx.state.getWm();
@@ -109,8 +112,8 @@ module.exports = {
 
     var dt = ctx.sensors.dayTime;
     var bedSafe = typeof ctx.sensors.isBedSafeInDimension === "function" ? ctx.sensors.isBedSafeInDimension() : true;
-    var needSleep = (ctx.sensors.night || ctx.self.timeSinceRest >= 65000) && bedSafe && !ctx.self.sleeping && passive && (now - lastSleepImpulseAtMs > 300000);
-    var duskPrep = (dt >= 11000 && dt < 13200) && (now - lastDuskImpulseAtMs > 300000);
+    var needSleep = !ctx.self.creative && (ctx.sensors.night || ctx.self.timeSinceRest >= 65000) && bedSafe && !ctx.self.sleeping && passive && (now - lastSleepImpulseAtMs > 300000);
+    var duskPrep = !ctx.self.creative && (dt >= 11000 && dt < 13200) && (now - lastDuskImpulseAtMs > 300000);
 
     var triggerReason = "";
     if (needSleep) {

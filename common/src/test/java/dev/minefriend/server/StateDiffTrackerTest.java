@@ -346,4 +346,44 @@ class StateDiffTrackerTest {
         assertTrue(d1.has("active_effects_changed"));
         assertFalse(d1.has("friend_alive_changed"), "Omitted friend.is_alive must not fabricate friend_alive_changed");
     }
+
+    @Test
+    void emitsGameModeAndFlyingDeltasWithHasSelfAndNullFallbackGuards() {
+        StateDiffTracker tracker = new StateDiffTracker();
+
+        // Pre-spawn (no self) -> spawn (survival): must NOT emit spurious game_mode_changed
+        JsonObject noSelf = new JsonObject();
+        noSelf.addProperty("in_world", false);
+        tracker.computeAndAdvance("gm", noSelf, presence(false), "behaviors/kernel", "idle", "g", Set.of());
+
+        JsonObject s1 = snapshot(0, 20, 0, 0);
+        s1.getAsJsonObject("self").addProperty("game_mode", "survival");
+        JsonObject spawnDiff = tracker.computeAndAdvance("gm", s1, presence(true), "behaviors/kernel", "idle", "g", Set.of());
+        assertFalse(spawnDiff.has("game_mode_changed"), "Spawn from no-self must not emit game_mode_changed");
+        assertFalse(spawnDiff.has("flying_changed"), "Spawn from no-self must not emit flying_changed");
+
+        // Transient null snapshot preserves baseline without flipping mode/flying
+        JsonObject nullDiff = tracker.computeAndAdvance("gm", null, presence(true), "behaviors/kernel", "idle", "g", Set.of());
+        assertFalse(nullDiff.has("game_mode_changed"));
+        assertFalse(nullDiff.has("flying_changed"));
+
+        // Real transition: survival -> creative + flying=true
+        JsonObject s2 = snapshot(0, 20, 0, 0);
+        s2.getAsJsonObject("self").addProperty("game_mode", "creative");
+        s2.getAsJsonObject("self").addProperty("flying", true);
+        JsonObject d2 = tracker.computeAndAdvance("gm", s2, presence(true), "behaviors/kernel", "idle", "g", Set.of());
+        assertTrue(d2.has("game_mode_changed"));
+        assertEquals("survival", d2.getAsJsonObject("game_mode_changed").get("from").getAsString());
+        assertEquals("creative", d2.getAsJsonObject("game_mode_changed").get("to").getAsString());
+        assertTrue(d2.has("flying_changed"));
+        assertFalse(d2.getAsJsonObject("flying_changed").get("from").getAsBoolean());
+        assertTrue(d2.getAsJsonObject("flying_changed").get("to").getAsBoolean());
+
+        // Real transition back: creative -> survival + flying omitted (false)
+        JsonObject s3 = snapshot(0, 20, 0, 0);
+        s3.getAsJsonObject("self").addProperty("game_mode", "survival");
+        JsonObject d3 = tracker.computeAndAdvance("gm", s3, presence(true), "behaviors/kernel", "idle", "g", Set.of());
+        assertEquals("survival", d3.getAsJsonObject("game_mode_changed").get("to").getAsString());
+        assertFalse(d3.getAsJsonObject("flying_changed").get("to").getAsBoolean());
+    }
 }

@@ -31,13 +31,15 @@ module.exports = {
     var boredom = d.boredom !== undefined ? d.boredom : 0.10;
     var social = d.social !== undefined ? d.social : 0.20;
 
-    // 1. Caution rises at night, low HP, low food, or nearby hostiles
-    var threatNear = ctx.sensors.scanEntities("monster", 16.0, true, 1).length > 0;
+    // 1. Caution rises at night, low HP, low food, or nearby hostiles (suppressed in Creative)
+    var threatNear = !ctx.self.creative && ctx.sensors.scanEntities("monster", 16.0, true, 1).length > 0;
     var targetCaution = 0.15;
-    if (ctx.sensors.night) targetCaution += 0.25;
-    if (ctx.self.health < 12) targetCaution += 0.30;
-    if (ctx.self.food <= 6) targetCaution += 0.20;
-    if (threatNear) targetCaution += 0.25;
+    if (!ctx.self.creative) {
+      if (ctx.sensors.night) targetCaution += 0.25;
+      if (ctx.self.health < 12) targetCaution += 0.30;
+      if (ctx.self.food <= 6) targetCaution += 0.20;
+      if (threatNear) targetCaution += 0.25;
+    }
     caution += (clamp01(targetCaution) - caution) * 0.12;
 
     var scratch = (wm && wm.scratchpad) ? wm.scratchpad : {};

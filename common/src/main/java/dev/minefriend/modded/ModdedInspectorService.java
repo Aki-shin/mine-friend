@@ -30,7 +30,12 @@ import net.minecraft.world.inventory.DataSlot;
 import net.minecraft.world.inventory.InventoryMenu;
 import net.minecraft.world.inventory.MerchantMenu;
 import net.minecraft.world.inventory.Slot;
+import net.minecraft.world.item.BlockItem;
+import net.minecraft.world.item.GameMasterBlockItem;
+import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.item.SpawnEggItem;
 import net.minecraft.world.item.trading.MerchantOffer;
 import net.minecraft.world.item.trading.MerchantOffers;
 import net.minecraft.world.item.crafting.Ingredient;
@@ -42,6 +47,7 @@ import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.pattern.BlockInWorld;
 import net.minecraft.world.level.block.state.properties.Property;
 import net.minecraft.world.level.material.FluidState;
 import net.minecraft.world.phys.AABB;
@@ -225,16 +231,30 @@ public final class ModdedInspectorService {
             out.add("fluid_hit", fluidHitHint);
         }
 
-        boolean canHarvest = hardness >= 0.0f && !state.requiresCorrectToolForDrops();
+        boolean isCreativeInstabuild = self.isCreative() && self.getAbilities().instabuild;
+        boolean adventureMode = !self.getAbilities().mayBuild && !self.isCreative();
+        boolean canHarvest = !self.isSpectator() && !state.isAir()
+                && !isCreativeInstabuild && !adventureMode
+                && hardness >= 0.0f && !state.requiresCorrectToolForDrops();
         int bestSlot = -1;
         String bestToolId = "";
         float bestSpeed = 1.0f;
         for (int i = 0; i < 36; i++) {
             ItemStack st = self.getInventory().getItem(i);
-            if (st.isEmpty()) continue;
-            if (st.isDamageableItem() && (st.getMaxDamage() - st.getDamageValue()) <= 1) continue;
-            if (hardness >= 0.0f && st.isCorrectToolForDrops(state)) {
-                canHarvest = true;
+            if (isCreativeInstabuild) {
+                if (st.isEmpty() || st.getItem().canAttackBlock(state, level, pos, self)) {
+                    canHarvest = true;
+                }
+                if (st.isEmpty()) continue;
+            } else {
+                if (st.isEmpty()) continue;
+                if (st.isDamageableItem() && (st.getMaxDamage() - st.getDamageValue()) <= 1) continue;
+                if (!self.isSpectator() && !state.isAir() && hardness >= 0.0f) {
+                    boolean advOk = !adventureMode || st.canBreakBlockInAdventureMode(new BlockInWorld(level, pos, false));
+                    if (advOk && (!state.requiresCorrectToolForDrops() || st.isCorrectToolForDrops(state))) {
+                        canHarvest = true;
+                    }
+                }
             }
             float spd = st.getDestroySpeed(state);
             if (spd > bestSpeed) {
@@ -714,6 +734,121 @@ public final class ModdedInspectorService {
         JsonObject out = new JsonObject();
         out.addProperty("total_recipes", total);
         out.add("recipe_types", arr);
+        return out;
+    }
+
+    public static JsonObject searchItems(
+            Level level,
+            String query,
+            String modIdFilter,
+            String tagFilter,
+            int maxResults
+    ) {
+        String q = query == null ? "" : query.trim().toLowerCase(Locale.ROOT);
+        String modF = modIdFilter == null ? "" : modIdFilter.trim().toLowerCase(Locale.ROOT);
+        String tagF = tagFilter == null ? "" : tagFilter.trim().toLowerCase(Locale.ROOT);
+        if (tagF.startsWith("#")) tagF = tagF.substring(1);
+        int limit = Math.max(1, Math.min(50, maxResults));
+
+        JsonArray results = new JsonArray();
+        int totalMatches = 0;
+        boolean matchesCapped = false;
+        final int maxCountScan = 500;
+        for (var entry : BuiltInRegistries.ITEM.entrySet()) {
+            var rl = entry.getKey().location();
+            Item item = entry.getValue();
+            if (item == Items.AIR) continue;
+            String id = rl.toString();
+            String ns = rl.getNamespace();
+            if (!modF.isEmpty() && !ns.equals(modF) && !ns.contains(modF)) continue;
+
+            boolean idMatched = q.isEmpty() || id.toLowerCase(Locale.ROOT).contains(q);
+            ItemStack defStack = null;
+            String displayName = "";
+            if (!idMatched || results.size() < limit) {
+                defStack = item.getDefaultInstance();
+                try {
+                    displayName = defStack.getHoverName().getString();
+                } catch (Throwable ignored) {
+                }
+            }
+            if (!q.isEmpty() && !idMatched && !displayName.toLowerCase(Locale.ROOT).contains(q)) {
+                continue;
+            }
+            List<String> tagNames = null;
+            if (!tagF.isEmpty()) {
+                boolean tagMatched = false;
+                tagNames = new ArrayList<>();
+                var holder = BuiltInRegistries.ITEM.wrapAsHolder(item);
+                var it = holder.tags().iterator();
+                while (it.hasNext()) {
+                    String tk = it.next().location().toString();
+                    if (tk.toLowerCase(Locale.ROOT).contains(tagF)) {
+                        tagMatched = true;
+                    }
+                    if (tagNames.size() < 8) {
+                        tagNames.add(tk);
+                    }
+                }
+                if (!tagMatched) continue;
+            }
+            totalMatches++;
+            if (results.size() >= limit) {
+                if (totalMatches >= maxCountScan) {
+                    matchesCapped = true;
+                    break;
+                }
+                continue;
+            }
+            if (defStack == null) {
+                defStack = item.getDefaultInstance();
+            }
+
+            JsonObject o = new JsonObject();
+            o.addProperty("id", id);
+            o.addProperty("mod", ns);
+            if (!displayName.isEmpty()) o.addProperty("name", displayName);
+            o.addProperty("is_block", item instanceof BlockItem);
+            o.addProperty("max_stack", Math.max(1, defStack.getMaxStackSize()));
+            if (item instanceof SpawnEggItem egg) {
+                o.addProperty("is_spawn_egg", true);
+                var etKey = BuiltInRegistries.ENTITY_TYPE.getKey(egg.getType(defStack));
+                if (etKey != null) o.addProperty("spawns_entity", etKey.toString());
+            }
+            boolean blocked = item instanceof GameMasterBlockItem
+                    || item == Items.DEBUG_STICK
+                    || item == Items.COMMAND_BLOCK_MINECART;
+            if (blocked) o.addProperty("creative_blocked", true);
+
+            if (tagNames == null) {
+                tagNames = new ArrayList<>();
+                var holder = BuiltInRegistries.ITEM.wrapAsHolder(item);
+                var it = holder.tags().iterator();
+                while (it.hasNext() && tagNames.size() < 8) {
+                    tagNames.add(it.next().location().toString());
+                }
+            }
+            if (!tagNames.isEmpty()) {
+                JsonArray ta = new JsonArray();
+                for (String t : tagNames) ta.add(t);
+                o.add("tags", ta);
+            }
+            String compJson = serializeNonEmptyComponentsJson(level, defStack, 2048);
+            if (!"{}".equals(compJson)) {
+                if (compJson.endsWith("...(truncated)")) {
+                    o.addProperty("default_components_truncated", true);
+                } else {
+                    o.addProperty("default_components", compJson);
+                }
+            }
+            results.add(o);
+        }
+
+        JsonObject out = new JsonObject();
+        out.addProperty("total_matches", totalMatches);
+        if (matchesCapped) out.addProperty("total_matches_capped", true);
+        out.addProperty("returned", results.size());
+        out.add("items", results);
         return out;
     }
 

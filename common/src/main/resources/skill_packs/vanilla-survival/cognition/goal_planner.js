@@ -452,6 +452,14 @@ function resolveAcquire(ctx, item, count, depth, visited) {
 
   // 2. Built-in wood primitive (#minecraft:logs / stems / modded logs)
   if (norm === "#minecraft:logs" || norm === "_log" || norm.indexOf("_log") >= 0 || norm.indexOf("_stem") >= 0) {
+    if (ctx.self.creative) {
+      return {
+        type: "missing_skill",
+        capability: "creative_acquire:" + norm,
+        item: norm,
+        reason: "Blocks drop no items in Creative mode; use creativeSetSlot instead of survival chopping."
+      };
+    }
     if (!isBlacklisted("chop_tree")) {
       return { type: "chop_tree", key: "chop_tree", goal: subGoal };
     }
@@ -460,6 +468,14 @@ function resolveAcquire(ctx, item, count, depth, visited) {
   // 3. Exposed raw mining primitive driven by real engine canHarvestBlock()
   var mineSpec = scanExposedMiningTarget(ctx, norm);
   if (mineSpec && mineSpec.hit && !isBlacklisted("mine_ore:" + mineSpec.filter)) {
+    if (ctx.self.creative) {
+      return {
+        type: "missing_skill",
+        capability: "creative_acquire:" + norm,
+        item: norm,
+        reason: "Blocks drop no items in Creative mode; use creativeSetSlot instead of survival mining."
+      };
+    }
     var b = mineSpec.hit;
     if (!ctx.sensors.canHarvestBlock(b.x, b.y, b.z)) {
       var tier = getPickaxeTier(ctx);

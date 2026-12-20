@@ -214,8 +214,9 @@ public final class JsBrainEngine {
 
         Path externalPacksDir = resolveExternalPacksRoot(workspaceDir);
         DefaultBrainLibrary.ensureUnpacked(workspaceDir, config.getBrainProfile(), externalPacksDir, modKnowledgeOrNull);
-        if (this.activeBehaviorName == null || this.activeBehaviorName.isBlank()
-                || !Files.exists(workspaceDir.resolve(normalizeModuleId(this.activeBehaviorName) + ".js"))) {
+        Path initBehPath = (this.activeBehaviorName != null && !this.activeBehaviorName.isBlank())
+                ? resolveSafeWorkspaceJsPath(normalizeModuleId(this.activeBehaviorName)) : null;
+        if (initBehPath == null || !Files.exists(initBehPath)) {
             this.activeBehaviorName = Files.exists(workspaceDir.resolve("behaviors/kernel.js"))
                     ? "behaviors/kernel"
                     : "behaviors/universal_agent";
@@ -278,10 +279,20 @@ public final class JsBrainEngine {
         recordSkillFailure(modId, "stall", reason);
     }
 
+    private Path resolveSafeWorkspaceJsPath(String modId) {
+        if (modId == null || modId.isEmpty()) return null;
+        try {
+            Path normRoot = workspaceDir.normalize();
+            Path p = normRoot.resolve(modId + ".js").normalize();
+            return p.startsWith(normRoot) ? p : null;
+        } catch (java.nio.file.InvalidPathException e) {
+            return null;
+        }
+    }
+
     private boolean isExistingWorkspaceModule(String modId) {
-        if (modId == null || modId.isEmpty()) return false;
-        Path p = workspaceDir.resolve(modId + ".js").normalize();
-        return p.startsWith(workspaceDir.normalize()) && Files.isRegularFile(p);
+        Path p = resolveSafeWorkspaceJsPath(modId);
+        return p != null && Files.isRegularFile(p);
     }
 
     public void onModuleSourceWritten(String rawModId, String source) {
@@ -292,10 +303,9 @@ public final class JsBrainEngine {
     }
 
     public void reconcileSkillStatsWithWorkspace() {
-        Path normRoot = workspaceDir.normalize();
         for (String key : skillStatsService.getTrackedModuleKeys()) {
-            Path p = normRoot.resolve(key + ".js").normalize();
-            if (!p.startsWith(normRoot) || !Files.isRegularFile(p)) {
+            Path p = resolveSafeWorkspaceJsPath(key);
+            if (p == null || !Files.isRegularFile(p)) {
                 moduleCodeHashes.remove(key);
                 skillStatsService.removeModule(key);
             } else {
@@ -863,8 +873,8 @@ public final class JsBrainEngine {
             for (JsonElement el : obj.getAsJsonArray("reflexes")) {
                 String mod = extractReflexModuleId(el);
                 if (mod.isEmpty()) continue;
-                Path p = workspaceDir.resolve(mod + ".js").normalize();
-                if (p.startsWith(workspaceDir.normalize()) && Files.isRegularFile(p)) {
+                Path p = resolveSafeWorkspaceJsPath(mod);
+                if (p != null && Files.isRegularFile(p)) {
                     kept.add(el.deepCopy());
                 } else {
                     pruned.add(mod);
@@ -880,8 +890,8 @@ public final class JsBrainEngine {
         }
         if (obj.has("fallback") && obj.get("fallback").isJsonPrimitive()) {
             String fbMod = normalizeModuleId(obj.get("fallback").getAsString());
-            Path fbPath = !fbMod.isEmpty() ? workspaceDir.resolve(fbMod + ".js").normalize() : null;
-            if (fbMod.isEmpty() || fbPath == null || !fbPath.startsWith(workspaceDir.normalize()) || !Files.isRegularFile(fbPath)) {
+            Path fbPath = !fbMod.isEmpty() ? resolveSafeWorkspaceJsPath(fbMod) : null;
+            if (fbMod.isEmpty() || fbPath == null || !Files.isRegularFile(fbPath)) {
                 obj.remove("fallback");
                 obj.remove("fallbackParams");
                 if (!fbMod.isEmpty()) pruned.add("fallback:" + fbMod);
@@ -1099,8 +1109,8 @@ public final class JsBrainEngine {
         if (id.isBlank()) {
             return rebuildRuntime();
         }
-        Path filePath = workspaceDir.resolve(id + ".js").normalize();
-        if (!filePath.startsWith(workspaceDir.normalize()) || !Files.isRegularFile(filePath)) {
+        Path filePath = resolveSafeWorkspaceJsPath(id);
+        if (filePath == null || !Files.isRegularFile(filePath)) {
             return rebuildRuntime();
         }
 
@@ -1764,9 +1774,9 @@ public final class JsBrainEngine {
                 throw Context.reportRuntimeError("Read-only spatial queries may only require 'queries/*' (requested: " + id + ")");
             }
             Path queriesRoot = workspaceDir.normalize().resolve("queries");
-            Path filePath = workspaceDir.resolve(id + ".js").normalize();
-            if (!filePath.startsWith(queriesRoot) || filePath.equals(queriesRoot) || !Files.exists(filePath)) {
-                throw Context.reportRuntimeError("Query module not found: " + id + " (" + filePath + ")");
+            Path filePath = resolveSafeWorkspaceJsPath(id);
+            if (filePath == null || !filePath.startsWith(queriesRoot) || filePath.equals(queriesRoot) || !Files.exists(filePath)) {
+                throw Context.reportRuntimeError("Query module not found: " + id);
             }
             String source;
             try {
@@ -1827,9 +1837,9 @@ public final class JsBrainEngine {
                 return ctxCore;
             }
 
-            Path filePath = workspaceDir.resolve(id + ".js").normalize();
-            if (!filePath.startsWith(workspaceDir.normalize()) || !Files.exists(filePath)) {
-                throw Context.reportRuntimeError("JS module not found: " + id + " (" + filePath + ")");
+            Path filePath = resolveSafeWorkspaceJsPath(id);
+            if (filePath == null || !Files.exists(filePath)) {
+                throw Context.reportRuntimeError("JS module not found: " + id);
             }
 
             String source;

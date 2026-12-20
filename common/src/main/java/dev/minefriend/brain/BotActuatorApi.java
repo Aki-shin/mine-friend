@@ -1,5 +1,8 @@
 package dev.minefriend.brain;
 
+import com.google.gson.JsonElement;
+import com.google.gson.JsonParser;
+import com.mojang.serialization.JsonOps;
 import dev.minefriend.client.ClientBridge;
 import dev.minefriend.modded.ModdedInspectorService;
 import dev.minefriend.server.CompanionInstance;
@@ -7,7 +10,10 @@ import dev.minefriend.server.CompanionServerPlayer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.NonNullList;
+import net.minecraft.core.component.DataComponentPatch;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.Entity;
@@ -15,7 +21,10 @@ import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.inventory.AnvilMenu;
 import net.minecraft.world.inventory.MerchantMenu;
 import net.minecraft.world.item.BlockItem;
+import net.minecraft.world.item.GameMasterBlockItem;
+import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.item.crafting.CraftingInput;
 import net.minecraft.world.item.crafting.CraftingRecipe;
 import net.minecraft.world.item.crafting.Ingredient;
@@ -177,6 +186,7 @@ public final class BotActuatorApi {
     }
 
     public boolean mineBlockFace(int x, int y, int z, String face) {
+        if (state.readOnlyView) return false;
         Level level = state.level;
         Player player = state.player;
         BlockPos bp = new BlockPos(x, y, z);
@@ -206,6 +216,29 @@ public final class BotActuatorApi {
         state.minedBlockThisTick = true;
 
         if (state.serverMode && player instanceof CompanionServerPlayer sp) {
+            if (sp.blockActionRestricted(sp.serverLevel(), bp, sp.gameMode.getGameModeForPlayer())) {
+                return false;
+            }
+            if (sp.isCreative() && sp.getAbilities().instabuild) {
+                if (state.creativeBreaksThisTick >= 1) {
+                    return false;
+                }
+                if (!sp.getMainHandItem().getItem().canAttackBlock(st, sp.serverLevel(), bp, sp)) {
+                    return false;
+                }
+                if (state.miningBlockPos != null) {
+                    sp.serverLevel().destroyBlockProgress(sp.getId(), state.miningBlockPos, -1);
+                }
+                state.creativeBreaksThisTick++;
+                sp.swingBroadcast(InteractionHand.MAIN_HAND);
+                boolean broken = sp.gameMode.destroyBlock(bp);
+                if (broken) {
+                    state.recordBlockBroken(targetBlockId);
+                }
+                state.miningBlockPos = null;
+                state.serverMiningProgress = 0.0f;
+                return broken;
+            }
             if (!bp.equals(state.miningBlockPos)) {
                 if (state.miningBlockPos != null) {
                     sp.serverLevel().destroyBlockProgress(sp.getId(), state.miningBlockPos, -1);
@@ -235,10 +268,19 @@ public final class BotActuatorApi {
 
         ClientBridge cb = state.clientBridge();
         if (cb == null) return false;
+        if (player.isCreative() && state.creativeBreaksThisTick >= 1) {
+            return false;
+        }
+        if (player.isCreative() && !player.getMainHandItem().getItem().canAttackBlock(st, level, bp, player)) {
+            return false;
+        }
         boolean newTarget = !bp.equals(state.miningBlockPos);
         state.miningBlockPos = bp;
         boolean gone = cb.mineBlockFace(player, level, bp, dir, newTarget);
         if (gone) {
+            if (player.isCreative()) {
+                state.creativeBreaksThisTick++;
+            }
             state.recordBlockBroken(targetBlockId);
         }
         return gone;
@@ -674,6 +716,94 @@ public final class BotActuatorApi {
         } else if (state.player != null) {
             state.player.stopFallFlying();
         }
+    }
+
+    public boolean setFlying(boolean flying) {
+        if (state.readOnlyView || state.player == null) return false;
+        if (state.serverMode && state.player instanceof CompanionServerPlayer sp) {
+            return sp.setCreativeFlying(flying);
+        }
+        if (state.player.isDeadOrDying() || state.player.isPassenger()) return false;
+        if (flying && !state.player.getAbilities().mayfly) return false;
+        if (flying) {
+            state.player.stopFallFlying();
+            state.player.resetFallDistance();
+        }
+        state.player.getAbilities().flying = flying;
+        state.player.onUpdateAbilities();
+        return true;
+    }
+
+    public boolean creativeSetSlot(int slot, String itemId, int count) {
+        return creativeSetSlot(slot, itemId, count, null);
+    }
+
+    public boolean creativeSetSlot(int slot, String itemId, int count, String componentsJson) {
+        if (state.readOnlyView || !state.serverMode || !(state.player instanceof CompanionServerPlayer sp)) {
+            return false;
+        }
+        if (!sp.isCreative() || !sp.getAbilities().instabuild) {
+            return false;
+        }
+        if (slot < 0 || slot > 40) {
+            return false;
+        }
+        if (!state.tryConsumeCreativeSlotToken(System.currentTimeMillis())) {
+            return false;
+        }
+        String cleanId = itemId == null ? "" : itemId.trim().toLowerCase(Locale.ROOT);
+        if (count <= 0 || cleanId.isEmpty() || "minecraft:air".equals(cleanId) || "air".equals(cleanId)) {
+            BridgeTickState.setInvStack(sp, slot, ItemStack.EMPTY);
+            sp.getInventory().setChanged();
+            sp.inventoryMenu.broadcastChanges();
+            if (sp.containerMenu != null && sp.containerMenu != sp.inventoryMenu) {
+                sp.containerMenu.broadcastChanges();
+            }
+            return true;
+        }
+        ResourceLocation rl = ResourceLocation.tryParse(cleanId);
+        if (rl == null || !BuiltInRegistries.ITEM.containsKey(rl)) {
+            return false;
+        }
+        Item item = BuiltInRegistries.ITEM.get(rl);
+        if (item == Items.AIR
+                || item instanceof GameMasterBlockItem
+                || item == Items.DEBUG_STICK
+                || item == Items.COMMAND_BLOCK_MINECART) {
+            return false;
+        }
+        ItemStack stack = new ItemStack(item, 1);
+        if (componentsJson != null && !componentsJson.isBlank()) {
+            if (componentsJson.length() > 8192) {
+                return false;
+            }
+            try {
+                JsonElement el = JsonParser.parseString(componentsJson);
+                if (el == null || !el.isJsonObject()) {
+                    return false;
+                }
+                var parsed = DataComponentPatch.CODEC.parse(
+                        sp.registryAccess().createSerializationContext(JsonOps.INSTANCE), el);
+                if (parsed.error().isPresent() || parsed.result().isEmpty()) {
+                    return false;
+                }
+                stack.applyComponentsAndValidate(parsed.result().get());
+            } catch (Throwable t) {
+                return false;
+            }
+        }
+        if (stack.isEmpty()) {
+            return false;
+        }
+        int maxStack = Math.max(1, stack.getMaxStackSize());
+        stack.setCount(Math.min(count, maxStack));
+        BridgeTickState.setInvStack(sp, slot, stack);
+        sp.getInventory().setChanged();
+        sp.inventoryMenu.broadcastChanges();
+        if (sp.containerMenu != null && sp.containerMenu != sp.inventoryMenu) {
+            sp.containerMenu.broadcastChanges();
+        }
+        return true;
     }
 
     public void setSwimming(boolean swimming) {

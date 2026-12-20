@@ -111,6 +111,9 @@ public final class CompanionInstance {
     private boolean currentSlimArms = false;
     private SkinWorkshopService.SignedTextureProperty currentSignedSkin = null;
     private boolean awaitingRespawn = false;
+    private volatile GameType sessionGameMode = null;
+    private GameType lastObservedGameMode = null;
+    private boolean lastObservedFlying = false;
     private int sessionDeathCount = 0;
     private String lastDeathMessage = "";
     private Vec3 lastDeathPos = null;
@@ -580,7 +583,11 @@ public final class CompanionInstance {
             bot.hasChangedDimension();
         }
 
-        bot.setGameMode(GameType.SURVIVAL);
+        GameType initialMode = resolveSpawnGameMode();
+        this.sessionGameMode = initialMode;
+        bot.setGameMode(initialMode);
+        this.lastObservedGameMode = bot.gameMode.getGameModeForPlayer();
+        this.lastObservedFlying = bot.getAbilities().flying;
 
         this.companion = bot;
         this.fakeConnection = conn;
@@ -696,6 +703,8 @@ public final class CompanionInstance {
     private synchronized void onCompanionDiedInternal(CompanionServerPlayer deadBot, DamageSource cause) {
         if (awaitingRespawn) return;
         this.awaitingRespawn = true;
+        this.lastObservedGameMode = null;
+        this.lastObservedFlying = false;
         long deathNowMs = System.currentTimeMillis();
         this.awaitingRespawnSinceMs = deathNowMs;
         this.awaitingRespawnInitialMs = deathNowMs;
@@ -736,6 +745,92 @@ public final class CompanionInstance {
         agentState.pushStm("death", "Died (#" + sessionDeathCount + "): " + lastDeathMessage, lastDeathPos.x, lastDeathPos.y, lastDeathPos.z);
     }
 
+    public static GameType parseAllowedGameMode(String raw) {
+        String clean = MineFriendConfig.sanitizeGameMode(raw);
+        return switch (clean) {
+            case "creative" -> GameType.CREATIVE;
+            case "adventure" -> GameType.ADVENTURE;
+            default -> GameType.SURVIVAL;
+        };
+    }
+
+    private GameType resolveSpawnGameMode() {
+        GameType sm = this.sessionGameMode;
+        if (sm != null && sm != GameType.SPECTATOR) {
+            return sm;
+        }
+        return parseAllowedGameMode(config.getDefaultGameMode());
+    }
+
+    public synchronized void applyOperatorGameMode(GameType mode, String actor) {
+        GameType safeMode = (mode == null || mode == GameType.SPECTATOR) ? GameType.SURVIVAL : mode;
+        if (companion != null && !companion.isRemoved() && !companion.isDeadOrDying()) {
+            GameType prev = companion.gameMode.getGameModeForPlayer();
+            boolean wasFlying = companion.getAbilities().flying;
+            boolean changed = companion.setGameMode(safeMode);
+            GameType actual = companion.gameMode.getGameModeForPlayer();
+            if (actual != GameType.SPECTATOR) {
+                config.setDefaultGameMode(actual.getName());
+                this.sessionGameMode = actual;
+            }
+            if (changed && actual != prev) {
+                String src = (actor == null || actor.isBlank()) ? "command" : ("command:" + actor);
+                handleGameModeTransition(companion, prev, actual, wasFlying, src);
+            }
+        } else {
+            config.setDefaultGameMode(safeMode.getName());
+            this.sessionGameMode = safeMode;
+        }
+    }
+
+    private void handleGameModeTransition(
+            CompanionServerPlayer bot,
+            GameType from,
+            GameType to,
+            boolean wasFlying,
+            String source
+    ) {
+        if (to != GameType.SPECTATOR) {
+            this.sessionGameMode = to;
+        }
+        this.lastObservedGameMode = to;
+        this.lastObservedFlying = bot.getAbilities().flying;
+
+        boolean lostCreative = (from == GameType.CREATIVE && to != GameType.CREATIVE);
+        if (!bot.getAbilities().mayfly && bot.getAbilities().flying && !bot.isSpectator()) {
+            bot.getAbilities().flying = false;
+            bot.onUpdateAbilities();
+        }
+        boolean lostFlight = (wasFlying && !bot.getAbilities().flying);
+        if (lostCreative || lostFlight) {
+            bot.resetFallDistance();
+            this.lastHealth = bot.getHealth();
+        }
+        if (to == GameType.CREATIVE) {
+            bot.clearFire();
+            bot.setAirSupply(bot.getMaxAirSupply());
+        }
+
+        JsonObject d = new JsonObject();
+        d.addProperty("from", from != null ? from.getName() : "");
+        d.addProperty("to", to.getName());
+        d.addProperty("is_creative", bot.isCreative());
+        d.addProperty("may_fly", bot.getAbilities().mayfly);
+        d.addProperty("flying", bot.getAbilities().flying);
+        d.addProperty("source", source);
+        if (wasFlying && !bot.onGround() && !bot.getAbilities().flying) {
+            d.addProperty("airborne_on_mode_switch", true);
+            double hag = WorldSnapshotService.computeHeightAboveGround(bot.serverLevel(), bot, 64);
+            if (hag >= 0.0) {
+                d.addProperty("height_above_ground", Math.round(hag * 10.0) / 10.0);
+            }
+        }
+        String fromLabel = from != null ? from.getName() : "unknown";
+        eventBus.publish("game_mode_changed",
+                "Game mode changed: " + fromLabel + " -> " + to.getName() + " (" + source + ")", d);
+        eventBus.logActivity("Game mode: " + fromLabel + " -> " + to.getName() + " (" + source + ")");
+    }
+
     public synchronized void leaveWorld(MinecraftServer server) {
         leaveWorld(server, "leave_world");
     }
@@ -762,6 +857,9 @@ public final class CompanionInstance {
         companion = null;
         fakeConnection = null;
         awaitingRespawn = false;
+        sessionGameMode = null;
+        lastObservedGameMode = null;
+        lastObservedFlying = false;
         awaitingRespawnSinceMs = 0L;
         awaitingRespawnInitialMs = 0L;
         consecutiveAutoRespawns = 0;
@@ -832,6 +930,9 @@ public final class CompanionInstance {
         companion = null;
         fakeConnection = null;
         awaitingRespawn = false;
+        sessionGameMode = null;
+        lastObservedGameMode = null;
+        lastObservedFlying = false;
         awaitingRespawnSinceMs = 0L;
         awaitingRespawnInitialMs = 0L;
         lastHealth = -1.0f;
@@ -999,6 +1100,8 @@ public final class CompanionInstance {
             companion = null;
             fakeConnection = null;
             lastHealth = -1.0f;
+            lastObservedGameMode = null;
+            lastObservedFlying = false;
             perceptionMonitor.resetOnLeaveOrDeath();
             jsBrain.clearTaskQueueWithNotice("removed_externally");
             jsBrain.clearTransientGoalParams(false);
@@ -1053,7 +1156,8 @@ public final class CompanionInstance {
         }
         lastHealth = hp;
 
-        if (companion.isUnderWater() && companion.getAirSupply() <= 60 && nowMs - lastDrownEventMs >= 3000L) {
+        if (!companion.isCreative() && !companion.getAbilities().invulnerable
+                && companion.isUnderWater() && companion.getAirSupply() <= 60 && nowMs - lastDrownEventMs >= 3000L) {
             lastDrownEventMs = nowMs;
             JsonObject d = new JsonObject();
             d.addProperty("msg_id", "drown_warning");
@@ -1084,6 +1188,17 @@ public final class CompanionInstance {
                 && !hardwareBridge.wasBusyLastTick()
                 && (jsBrain.isPassiveBranchActive() || isPassiveBranch(jsBrain.getActiveBranchName()));
         perceptionMonitor.tickAttentionLook(server, companion, canLookAtSpeaker, nowMs);
+
+        // Poll game mode every tick (even when paused) so vanilla /gamemode switches fire immediately
+        GameType curGameMode = companion.gameMode.getGameModeForPlayer();
+        boolean curFlying = companion.getAbilities().flying;
+        if (lastObservedGameMode != null && curGameMode != lastObservedGameMode) {
+            handleGameModeTransition(companion, lastObservedGameMode, curGameMode, lastObservedFlying, "vanilla_or_server");
+        } else {
+            lastObservedGameMode = curGameMode;
+            lastObservedFlying = curFlying;
+        }
+
         if (config.isBrainEnabled() && nowMs - lastGoalEvalMs >= 1000L) {
             lastGoalEvalMs = nowMs;
             long dayTicks = companion.serverLevel().getDayTime() % 24000L;

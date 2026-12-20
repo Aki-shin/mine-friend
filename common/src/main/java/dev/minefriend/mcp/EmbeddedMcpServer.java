@@ -26,7 +26,7 @@ import java.util.concurrent.Executors;
  */
 public final class EmbeddedMcpServer {
     private static final String DEFAULT_PROTOCOL_VERSION = "2025-03-26";
-    public static final String MOD_VERSION = "3.7.0";
+    public static final String MOD_VERSION = "3.8.0";
     private static final int MAX_HTTP_BODY_BYTES = 2 * 1024 * 1024;
     private static final int MAX_RPC_BATCH_SIZE = 32;
 
@@ -305,7 +305,7 @@ public final class EmbeddedMcpServer {
         serverInfo.addProperty("version", MOD_VERSION);
         result.add("serverInfo", serverInfo);
         result.addProperty("instructions",
-                "MineFriend v3.7.0 multi-companion MCP platform for Minecraft 1.21.1 (Tabula Rasa kernel + installable/exportable Skill Packs). " +
+                "MineFriend v3.8.0 multi-companion MCP platform for Minecraft 1.21.1 (Tabula Rasa kernel + installable/exportable Skill Packs). " +
                 "Authenticate or join under a chosen companion nickname (`manage_connection(action='authenticate'|'join_world', companion_name=..., brain_profile='tabula_rasa'|'vanilla-survival', auth_token=..., admin_token=...)`) with an isolated `companions/<key>/` workspace, " +
                 "manage hot-reloadable JS modules (`behaviors/*.js`, `skills/*.js`, `projects/*.js`, `queries/*.js`, `motor/`, `cognition/`, `mechanics/`) and Skill Packs via `manage_scripts`, " +
                 "drive 20Hz task queues (`enqueue`/`replace_queue`/`clear_queue`) via `activate_behavior`, " +

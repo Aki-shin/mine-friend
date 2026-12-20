@@ -27,7 +27,7 @@ final class McpToolSchemaRegistry {
         waitProps.add("diff_cursor", prop("string", "Optional cursor ID for computing incremental `state_diff` since the previous wakeup (e.g. 'sensory', 'brain', or 'default')."));
         waitProps.add("include_full_snapshot", prop("boolean", "Include full `world_snapshot` and verbose `learned_skills` catalog instead of compact diff-centric summary (default false)."));
         waitProps.add("include_audio", prop("boolean", "Include inline base64 audio blocks for recent `voice_utterance` events (capped at 2 per response; default true)."));
-        JsonObject eventTypesProp = prop("array", "Optional filter of event types (voice_utterance, voice_transcript, chat_message, server_message, peer_speech, peer_message, internal_signal, peripheral_sight, friend_state_changed, friend_built, friend_died, hostile_noticed, item_received, novel_block_seen, curiosity_spark, boredom_impulse, self_goal_ready, task_completed, queue_completed, task_failed, task_stalled, queue_dropped, auto_respawned, auto_respawn_halted, autonomous_impulse, missing_skill, goal_completed, goal_failed, companion_died, action_stalled, uncollected_drops, field_stations_left, peer_sleeping, friend_activity_changed, ltm_place_entered, behavior_notice, damage_taken, script_error, brain_paused, brain_resumed, world_joined, world_left).");
+        JsonObject eventTypesProp = prop("array", "Optional filter of event types (voice_utterance, voice_transcript, chat_message, server_message, peer_speech, peer_message, internal_signal, peripheral_sight, friend_state_changed, friend_built, friend_died, hostile_noticed, item_received, novel_block_seen, curiosity_spark, boredom_impulse, self_goal_ready, task_completed, queue_completed, task_failed, task_stalled, queue_dropped, auto_respawned, auto_respawn_halted, autonomous_impulse, missing_skill, goal_completed, goal_failed, companion_died, action_stalled, uncollected_drops, field_stations_left, peer_sleeping, friend_activity_changed, ltm_place_entered, behavior_notice, damage_taken, script_error, brain_paused, brain_resumed, game_mode_changed, world_joined, world_left).");
         JsonObject strItem = new JsonObject();
         strItem.addProperty("type", "string");
         eventTypesProp.add("items", strItem);
@@ -200,9 +200,9 @@ final class McpToolSchemaRegistry {
         // 8. inspect_modded_content
         JsonObject modProps = new JsonObject();
         addCompanionScopeProps(modProps);
-        modProps.add("action", enumProp("string", "Modded inspection, causal interaction probe, or GUI slot action.",
+        modProps.add("action", enumProp("string", "Modded inspection, causal interaction probe, item registry search, or GUI slot action.",
                 List.of("inspect_friend_look_block", "inspect_bot_look_block", "inspect_coords", "probe_block_interaction",
-                        "probe_entity_interaction", "inspect_open_container", "click_container_slot", "search_recipes", "list_recipe_types")));
+                        "probe_entity_interaction", "inspect_open_container", "click_container_slot", "search_recipes", "list_recipe_types", "search_items")));
         modProps.add("x", prop("integer", "Block X for inspect_coords or probe_block_interaction."));
         modProps.add("y", prop("integer", "Block Y for inspect_coords or probe_block_interaction."));
         modProps.add("z", prop("integer", "Block Z for inspect_coords or probe_block_interaction."));
@@ -218,14 +218,16 @@ final class McpToolSchemaRegistry {
         modProps.add("mouse_button", prop("integer", "Mouse button (0=left, 1=right) for click_container_slot."));
         modProps.add("click_mode", enumProp("string", "Click mode for click_container_slot.",
                 List.of("pickup", "quick_move", "swap", "throw", "pickup_all", "clone", "quick_craft")));
-        modProps.add("query", prop("string", "Item ID or name query for search_recipes across all installed mods."));
+        modProps.add("query", prop("string", "Item ID or name query for search_recipes or search_items across all installed mods."));
+        modProps.add("mod_id", prop("string", "Optional mod namespace filter for search_items (e.g. 'minecraft', 'create', 'mekanism')."));
+        modProps.add("tag", prop("string", "Optional item tag substring filter for search_items (e.g. 'logs', 'c:ores')."));
         modProps.add("mode", enumProp("string", "Recipe search match mode for search_recipes (default produces).",
                 List.of("produces", "uses", "all")));
         modProps.add("recipe_type", prop("string", "Optional RecipeType filter substring for search_recipes."));
-        modProps.add("max_results", prop("integer", "Max recipe results for search_recipes (1-48, default 20)."));
+        modProps.add("max_results", prop("integer", "Max results for search_recipes (1-48) or search_items (1-50), default 20."));
         tools.add(toolDef(
                 "inspect_modded_content",
-                "Inspect vanilla or modded BlockState + BlockEntity NBT + capabilities topology + harvestability, probe block/entity interactions for causal diffs (with optional after_ticks delay & sound capture), inspect/click GUI slots with merchant offers & Slot.mayPlace hints, and search all RecipeManager types.",
+                "Inspect vanilla or modded BlockState + BlockEntity NBT + capabilities topology + harvestability, probe block/entity interactions for causal diffs (with optional after_ticks delay & sound capture), inspect/click GUI slots with merchant offers & Slot.mayPlace hints, search all RecipeManager types, and search BuiltInRegistries.ITEM.",
                 modProps,
                 List.of("action")
         ));

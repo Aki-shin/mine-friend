@@ -78,6 +78,8 @@ public final class StateDiffTracker {
         final String activeEffectsSig;
         final boolean friendPresent;
         final int nearbyPlayersCount;
+        final String gameMode;
+        final boolean flying;
 
         Baseline(
                 long timestampMs,
@@ -133,7 +135,9 @@ public final class StateDiffTracker {
                 boolean externalContainerOpen,
                 String activeEffectsSig,
                 boolean friendPresent,
-                int nearbyPlayersCount
+                int nearbyPlayersCount,
+                String gameMode,
+                boolean flying
         ) {
             this.timestampMs = timestampMs;
             this.joined = joined;
@@ -189,6 +193,8 @@ public final class StateDiffTracker {
             this.activeEffectsSig = activeEffectsSig;
             this.friendPresent = friendPresent;
             this.nearbyPlayersCount = nearbyPlayersCount;
+            this.gameMode = gameMode != null ? gameMode : "";
+            this.flying = flying;
         }
         Baseline withMaxNotablePlacementSeq(long newMaxSeq) {
             return new Baseline(
@@ -199,7 +205,7 @@ public final class StateDiffTracker {
                     totalPathDistance, jumpEvents, waterTicks, airTicks,
                     hasIsNight, isNight, mainHand, mainHandDurability, underWater, airSupply, blockLight, skyLight, hostilesCount, brainEnabled,
                     hasVisibleFriend, friendName, friendFlying, friendFallFlying, friendSleeping, friendVehicle, hasFriendAlive, friendAlive,
-                    isRaining, isThundering, onFire, inLava, sleeping, externalContainerOpen, activeEffectsSig, friendPresent, nearbyPlayersCount
+                    isRaining, isThundering, onFire, inLava, sleeping, externalContainerOpen, activeEffectsSig, friendPresent, nearbyPlayersCount, gameMode, flying
             );
         }
     }
@@ -446,6 +452,20 @@ public final class StateDiffTracker {
             }
             if (!Objects.equals(prev.activeEffectsSig, cur.activeEffectsSig)) {
                 out.addProperty("active_effects_changed", cur.activeEffectsSig);
+                hasChanges = true;
+            }
+            if (!prev.gameMode.isEmpty() && !cur.gameMode.isEmpty() && !Objects.equals(prev.gameMode, cur.gameMode)) {
+                JsonObject gmc = new JsonObject();
+                gmc.addProperty("from", prev.gameMode);
+                gmc.addProperty("to", cur.gameMode);
+                out.add("game_mode_changed", gmc);
+                hasChanges = true;
+            }
+            if (prev.flying != cur.flying) {
+                JsonObject fc = new JsonObject();
+                fc.addProperty("from", prev.flying);
+                fc.addProperty("to", cur.flying);
+                out.add("flying_changed", fc);
                 hasChanges = true;
             }
         }
@@ -751,7 +771,9 @@ public final class StateDiffTracker {
                     prevFallback.externalContainerOpen,
                     prevFallback.activeEffectsSig,
                     prevFallback.friendPresent,
-                    prevFallback.nearbyPlayersCount
+                    prevFallback.nearbyPlayersCount,
+                    prevFallback.gameMode,
+                    prevFallback.flying
             );
         }
 
@@ -784,6 +806,8 @@ public final class StateDiffTracker {
         boolean sleeping = false;
         boolean externalContainerOpen = false;
         String activeEffectsSig = "";
+        String gameMode = "";
+        boolean flying = false;
         Map<String, Integer> inv = new LinkedHashMap<>();
 
         if (hasSelf) {
@@ -806,6 +830,8 @@ public final class StateDiffTracker {
             inLava = boolOr(self, "in_lava", false);
             sleeping = boolOr(self, "sleeping", false);
             externalContainerOpen = boolOr(self, "external_container_open", false);
+            gameMode = strOr(self, "game_mode", "");
+            flying = boolOr(self, "flying", false);
             if (self.has("active_effects") && self.get("active_effects").isJsonArray()) {
                 Set<String> sortedEff = new TreeSet<>();
                 for (JsonElement el : self.getAsJsonArray("active_effects")) {
@@ -946,7 +972,9 @@ public final class StateDiffTracker {
                 externalContainerOpen,
                 activeEffectsSig,
                 friendPresent,
-                nearbyPlayersCount
+                nearbyPlayersCount,
+                gameMode,
+                flying
         );
     }
 

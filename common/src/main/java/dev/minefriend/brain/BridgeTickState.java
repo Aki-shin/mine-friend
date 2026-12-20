@@ -14,6 +14,7 @@ import net.minecraft.core.Holder;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.tags.TagKey;
 import net.minecraft.world.entity.player.Player;
@@ -26,6 +27,7 @@ import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.pattern.BlockInWorld;
 import net.minecraft.world.level.block.state.properties.Property;
 
 import java.util.ArrayDeque;
@@ -112,6 +114,9 @@ final class BridgeTickState {
     boolean controlsSetThisTick = false;
     boolean usedItemThisTick = false;
     boolean minedBlockThisTick = false;
+    int creativeBreaksThisTick = 0;
+    double creativeSlotTokens = 9.0;
+    long creativeSlotLastRefillMs = 0L;
 
     volatile Runnable onBlockMutated = () -> {};
 
@@ -174,6 +179,7 @@ final class BridgeTickState {
         this.controlsSetThisTick = false;
         this.usedItemThisTick = false;
         this.minedBlockThisTick = false;
+        this.creativeBreaksThisTick = 0;
         this.pathCallsThisTick = 0;
         this.friendVisCachedThisTick = false;
         this.friendVisibleThisTick = false;
@@ -332,6 +338,46 @@ final class BridgeTickState {
         } else if (slot >= 0 && slot < 36) {
             player.getInventory().setItem(slot, stack);
         }
+    }
+
+    synchronized boolean tryConsumeCreativeSlotToken(long nowMs) {
+        final double maxTokens = 9.0;
+        final double refillPerMs = 4.0 / 1000.0;
+        if (creativeSlotLastRefillMs <= 0L) {
+            creativeSlotLastRefillMs = nowMs;
+        } else if (nowMs > creativeSlotLastRefillMs) {
+            double add = (nowMs - creativeSlotLastRefillMs) * refillPerMs;
+            creativeSlotTokens = Math.min(maxTokens, creativeSlotTokens + add);
+            creativeSlotLastRefillMs = nowMs;
+        }
+        if (creativeSlotTokens < 1.0) {
+            return false;
+        }
+        creativeSlotTokens -= 1.0;
+        return true;
+    }
+
+    static boolean isBlockActionRestricted(Player player, Level level, BlockPos bp) {
+        if (player == null || level == null || bp == null || player.isSpectator()) return true;
+        if (player instanceof ServerPlayer sp) {
+            return sp.blockActionRestricted(level, bp, sp.gameMode.getGameModeForPlayer());
+        }
+        if (!player.getAbilities().mayBuild && !player.isCreative()) {
+            return !player.getMainHandItem().canBreakBlockInAdventureMode(new BlockInWorld(level, bp, false));
+        }
+        return false;
+    }
+
+    static boolean canAttackBlockWithStack(Player player, Level level, BlockPos bp, BlockState st, ItemStack stack) {
+        if (player == null || level == null || bp == null || st == null || player.isSpectator()) return false;
+        if (st.isAir()) return true;
+        if (!player.getAbilities().mayBuild && !player.isCreative()) {
+            if (stack == null || stack.isEmpty()) return false;
+            if (!stack.canBreakBlockInAdventureMode(new BlockInWorld(level, bp, false))) {
+                return false;
+            }
+        }
+        return stack == null || stack.isEmpty() || stack.getItem().canAttackBlock(st, level, bp, player);
     }
 
     static boolean isCrafting3x3Menu(AbstractContainerMenu menu) {

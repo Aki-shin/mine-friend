@@ -23,6 +23,7 @@ public final class MineFriendConfig {
     private boolean requireAuthToken = false;
     private String serverAdminToken = "";
     private boolean allowSlashCommands = false;
+    private String defaultGameMode = "survival";
     private String friendUsername = "";
     private String lastCompanionName = "";
     private boolean lastSlimArms = false;
@@ -76,6 +77,7 @@ public final class MineFriendConfig {
             cfg = new MineFriendConfig();
         }
         cfg.baseDir = base;
+        cfg.defaultGameMode = sanitizeGameMode(cfg.defaultGameMode);
         if (cfg.serverAdminToken == null || cfg.serverAdminToken.isBlank()) {
             byte[] rnd = new byte[16];
             new SecureRandom().nextBytes(rnd);
@@ -112,6 +114,7 @@ public final class MineFriendConfig {
                 cfg.mcpAllowedOrigins = new ArrayList<>(rootDefaults.getMcpAllowedOrigins());
                 cfg.requireAuthToken = rootDefaults.isRequireAuthToken();
                 cfg.allowSlashCommands = rootDefaults.isAllowSlashCommands();
+                cfg.defaultGameMode = rootDefaults.getDefaultGameMode();
                 cfg.friendUsername = rootDefaults.getFriendUsername();
                 cfg.voiceHearDistance = rootDefaults.getVoiceHearDistance();
                 cfg.voiceSilenceMs = rootDefaults.getVoiceSilenceMs();
@@ -126,6 +129,7 @@ public final class MineFriendConfig {
             }
         }
         cfg.baseDir = companionDir;
+        cfg.defaultGameMode = sanitizeGameMode(cfg.defaultGameMode);
         cfg.saveSync();
         return cfg;
     }
@@ -214,6 +218,24 @@ public final class MineFriendConfig {
 
     public synchronized void setAllowSlashCommands(boolean allowSlashCommands) {
         this.allowSlashCommands = allowSlashCommands;
+        save();
+    }
+
+    public static String sanitizeGameMode(String raw) {
+        if (raw == null || raw.isBlank()) return "survival";
+        String m = raw.trim().toLowerCase(Locale.ROOT);
+        return switch (m) {
+            case "creative", "adventure", "survival" -> m;
+            default -> "survival";
+        };
+    }
+
+    public synchronized String getDefaultGameMode() {
+        return sanitizeGameMode(defaultGameMode);
+    }
+
+    public synchronized void setDefaultGameMode(String mode) {
+        this.defaultGameMode = sanitizeGameMode(mode);
         save();
     }
 

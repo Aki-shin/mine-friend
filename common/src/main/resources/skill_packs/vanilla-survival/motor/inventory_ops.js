@@ -169,6 +169,26 @@ function equipBestMelee(ctx, preferAxe) {
 function equipBestToolFor(ctx, x, y, z, minDurabilityReserve) {
   var reserve = minDurabilityReserve || 0;
   var slots = ctx.sensors.getInventorySlots();
+  if (ctx.self.creative) {
+    if (typeof ctx.sensors.canBreakWithHeldItem === "function" && ctx.sensors.canBreakWithHeldItem(x, y, z)) {
+      return true;
+    }
+    var usedHotbar = {};
+    for (var ci = 0; ci < slots.length; ci++) {
+      var cs = slots[ci];
+      if (cs.slot < 9) usedHotbar[cs.slot] = true;
+      if (cs.slot < 36 && typeof ctx.sensors.canAttackBlockWith === "function"
+          && ctx.sensors.canAttackBlockWith(cs.slot, x, y, z)) {
+        return selectOrSwapToHotbar(ctx, cs.slot);
+      }
+    }
+    for (var hb = 0; hb < 9; hb++) {
+      if (!usedHotbar[hb]) {
+        return ctx.raw.selectHotbar(hb);
+      }
+    }
+    return false;
+  }
   var handEff = ctx.sensors.getEffectiveDestroySpeed(-1, x, y, z);
   var bestHarvestSlot = -1;
   var bestHarvestEff = handEff * 1.05;

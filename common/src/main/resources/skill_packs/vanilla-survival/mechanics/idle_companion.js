@@ -103,13 +103,16 @@ module.exports = {
     }
     prevFriendCrouching = friendCrouchNow;
 
-    if (crouchAckTicks > 0) {
+    if (crouchAckTicks > 0 && !ctx.self.flying) {
       crouchAckTicks--;
       ctx.raw.setControls(0.0, 0.0, false, true, false);
       if (ctx.friend && ctx.friend.present) {
         ctx.look.atFriend(18.0);
       }
       return Status.RUNNING;
+    }
+    if (ctx.self.flying) {
+      crouchAckTicks = 0;
     }
 
     ctx.move.stop();

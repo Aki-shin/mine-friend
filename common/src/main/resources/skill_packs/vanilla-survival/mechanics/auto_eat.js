@@ -2,6 +2,9 @@ const { Status } = require("core/bt");
 
 module.exports = {
   tick(ctx, params) {
+    if (ctx.self.creative) {
+      return Status.FAILURE;
+    }
     const minHp = params.minHp !== undefined ? params.minHp : 10;
     const minFood = params.minFood !== undefined ? params.minFood : 14;
     const needsHeal = ctx.self.health < minHp && ctx.self.food < 20;

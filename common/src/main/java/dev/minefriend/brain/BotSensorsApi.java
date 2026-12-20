@@ -249,8 +249,8 @@ public final class BotSensorsApi {
 
     /**
      * Exact server/client destroy progress per 20Hz tick for the companion's current main-hand tool,
-     * enchantments, effects, and water/air state. Returns 1.0 for air or instant-break zero-hardness blocks,
-     * 0.0 for occluded/unloaded/unbreakable.
+     * enchantments, effects, and water/air state. Returns 1.0 for air, instant-break zero-hardness blocks,
+     * or Creative breakable blocks; 0.0 for occluded/unloaded/unbreakable/restricted/sword-in-creative.
      */
     public float getDestroyProgressPerTick(int x, int y, int z) {
         if (state.level == null || state.player == null || !vision.canSenseBlockAt(x, y, z)) {
@@ -259,6 +259,13 @@ public final class BotSensorsApi {
         BlockPos bp = new BlockPos(x, y, z);
         BlockState st = state.level.getBlockState(bp);
         if (st.isAir()) return 1.0f;
+        if (BridgeTickState.isBlockActionRestricted(state.player, state.level, bp)) {
+            return 0.0f;
+        }
+        if (state.player.isCreative() && state.player.getAbilities().instabuild) {
+            return state.player.getMainHandItem().getItem().canAttackBlock(st, state.level, bp, state.player)
+                    ? 1.0f : 0.0f;
+        }
         float delta = st.getDestroyProgress(state.player, state.level, bp);
         if (Float.isInfinite(delta) && delta > 0.0f) return 1.0f;
         return Float.isFinite(delta) && delta > 0.0f ? delta : 0.0f;
@@ -266,7 +273,8 @@ public final class BotSensorsApi {
 
     /**
      * Estimated 20Hz ticks to break (x, y, z) with the current main-hand tool and physics state.
-     * Returns 0 for air, 1 for instant-break zero-hardness blocks, -1 for occluded/unloaded/unbreakable.
+     * Returns 0 for air, 1 for instant-break zero-hardness or Creative breakable blocks,
+     * -1 for occluded/unloaded/unbreakable/restricted/sword-in-creative.
      */
     public int estimateMineTicks(int x, int y, int z) {
         if (state.level == null || state.player == null || !vision.canSenseBlockAt(x, y, z)) {
@@ -275,10 +283,32 @@ public final class BotSensorsApi {
         BlockPos bp = new BlockPos(x, y, z);
         BlockState st = state.level.getBlockState(bp);
         if (st.isAir()) return 0;
+        if (BridgeTickState.isBlockActionRestricted(state.player, state.level, bp)) {
+            return -1;
+        }
+        if (state.player.isCreative() && state.player.getAbilities().instabuild) {
+            return state.player.getMainHandItem().getItem().canAttackBlock(st, state.level, bp, state.player)
+                    ? 1 : -1;
+        }
         float delta = st.getDestroyProgress(state.player, state.level, bp);
         if (Float.isInfinite(delta) && delta > 0.0f) return 1;
         if (!Float.isFinite(delta) || delta <= 0.0f) return -1;
         return Math.max(1, (int) Math.ceil(1.0 / delta));
+    }
+
+    public boolean canAttackBlockWith(int invSlot, int x, int y, int z) {
+        if (state.level == null || state.player == null || !vision.canSenseBlockAt(x, y, z)) {
+            return false;
+        }
+        BlockPos bp = new BlockPos(x, y, z);
+        BlockState st = state.level.getBlockState(bp);
+        ItemStack stack = BridgeTickState.getInvStack(state.player, invSlot);
+        return BridgeTickState.canAttackBlockWithStack(state.player, state.level, bp, st, stack);
+    }
+
+    public boolean canBreakWithHeldItem(int x, int y, int z) {
+        if (state.player == null) return false;
+        return canAttackBlockWith(state.player.getInventory().selected, x, y, z);
     }
 
     /**
@@ -792,38 +822,64 @@ public final class BotSensorsApi {
     }
 
     public boolean canHarvestWith(int invSlot, int x, int y, int z) {
-        if (!vision.canSenseBlockAt(x, y, z)) return false;
+        if (state.level == null || state.player == null || !vision.canSenseBlockAt(x, y, z)) return false;
         BlockPos bp = new BlockPos(x, y, z);
         BlockState bs = state.level.getBlockState(bp);
+        if (bs.isAir()) return false;
+        ItemStack st = BridgeTickState.getInvStack(state.player, invSlot);
+        if (!BridgeTickState.canAttackBlockWithStack(state.player, state.level, bp, bs, st)) return false;
+        if (state.player.isCreative() && state.player.getAbilities().instabuild) return true;
         if (bs.getDestroySpeed(state.level, bp) < 0.0f) return false;
         if (!bs.requiresCorrectToolForDrops()) return true;
-        ItemStack st = BridgeTickState.getInvStack(state.player, invSlot);
         return !st.isEmpty() && st.isCorrectToolForDrops(bs);
     }
 
     public boolean canHarvestBlock(int x, int y, int z) {
-        if (!vision.canSenseBlockAt(x, y, z)) return false;
+        if (state.level == null || state.player == null || !vision.canSenseBlockAt(x, y, z)) return false;
         BlockPos bp = new BlockPos(x, y, z);
         BlockState bs = state.level.getBlockState(bp);
+        if (bs.isAir() || state.player.isSpectator()) return false;
+        if (state.player.isCreative() && state.player.getAbilities().instabuild) {
+            for (int i = 0; i < 36; i++) {
+                ItemStack st = state.player.getInventory().getItem(i);
+                if (st.isEmpty() || BridgeTickState.canAttackBlockWithStack(state.player, state.level, bp, bs, st)) {
+                    return true;
+                }
+            }
+            return false;
+        }
         if (bs.getDestroySpeed(state.level, bp) < 0.0f) return false;
-        if (!bs.requiresCorrectToolForDrops()) return true;
+        boolean adventure = !state.player.getAbilities().mayBuild;
+        if (!adventure && !bs.requiresCorrectToolForDrops()) return true;
         for (int i = 0; i < 36; i++) {
             ItemStack st = state.player.getInventory().getItem(i);
             if (st.isEmpty()) continue;
+            if (adventure && !BridgeTickState.canAttackBlockWithStack(state.player, state.level, bp, bs, st)) continue;
             if (st.isDamageableItem() && (st.getMaxDamage() - st.getDamageValue()) <= 1) continue;
-            if (st.isCorrectToolForDrops(bs)) return true;
+            if (!bs.requiresCorrectToolForDrops() || st.isCorrectToolForDrops(bs)) return true;
         }
         return false;
     }
 
+    /**
+     * Destroy progress per 20Hz tick (0.0..1.0, NOT raw tool speed multiplier >1) for the given inventory slot.
+     */
     public float getEffectiveDestroySpeed(int invSlot, int x, int y, int z) {
-        if (!vision.canSenseBlockAt(x, y, z)) return 0.0f;
+        if (state.level == null || state.player == null || !vision.canSenseBlockAt(x, y, z)) return 0.0f;
         BlockPos bp = new BlockPos(x, y, z);
         BlockState bs = state.level.getBlockState(bp);
+        if (bs.isAir()) return 1.0f;
+        ItemStack st = BridgeTickState.getInvStack(state.player, invSlot);
+        boolean canAttack = BridgeTickState.canAttackBlockWithStack(state.player, state.level, bp, bs, st);
+        if (state.player.isCreative() && state.player.getAbilities().instabuild) {
+            return canAttack ? 1.0f : 0.0f;
+        }
+        if (!canAttack) {
+            return 0.0f;
+        }
         float hardness = bs.getDestroySpeed(state.level, bp);
         if (hardness < 0.0f) return 0.0f;
         if (hardness == 0.0f) return 1.0f;
-        ItemStack st = BridgeTickState.getInvStack(state.player, invSlot);
         float toolSpd = st.isEmpty() ? 1.0f : st.getDestroySpeed(bs);
         boolean correct = !bs.requiresCorrectToolForDrops() || (!st.isEmpty() && st.isCorrectToolForDrops(bs));
         return toolSpd / hardness / (correct ? 30.0f : 100.0f);

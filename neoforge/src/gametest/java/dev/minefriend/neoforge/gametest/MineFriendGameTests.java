@@ -439,4 +439,236 @@ public final class MineFriendGameTests {
             removeTestBot(helper, tb);
         }
     }
+
+    @GameTest(template = "empty_11x11", timeoutTicks = 100)
+    public static void creativeInstantBreakAndSensors(GameTestHelper helper) {
+        fillStoneFloor(helper, 1, 9, 1, 1, 9);
+        BlockPos bedrockRel = new BlockPos(5, 2, 4);
+        BlockPos stoneRel = new BlockPos(4, 2, 4);
+        helper.setBlock(bedrockRel, Blocks.BEDROCK);
+        helper.setBlock(stoneRel, Blocks.STONE);
+
+        TestBot tb = spawnTestBot(helper, 5.5, 2.0, 2.5);
+        try {
+            tb.player().setGameMode(GameType.CREATIVE);
+            tb.player().getInventory().setItem(0, ItemStack.EMPTY);
+            tb.player().getInventory().selected = 0;
+            tb.bridge().beginServerTick(tb.player(), null);
+
+            BlockPos bedrockAbs = helper.absolutePos(bedrockRel);
+            BlockPos stoneAbs = helper.absolutePos(stoneRel);
+
+            helper.assertTrue(tb.bridge().sensors.estimateMineTicks(bedrockAbs.getX(), bedrockAbs.getY(), bedrockAbs.getZ()) == 1
+                            && tb.bridge().sensors.getDestroyProgressPerTick(bedrockAbs.getX(), bedrockAbs.getY(), bedrockAbs.getZ()) == 1.0f
+                            && tb.bridge().sensors.canBreakWithHeldItem(bedrockAbs.getX(), bedrockAbs.getY(), bedrockAbs.getZ()),
+                    "Creative must report bedrock estimateMineTicks==1, progress==1.0, canBreak==true with empty hand");
+
+            boolean brokeBedrock = tb.bridge().raw.mineBlockFace(bedrockAbs.getX(), bedrockAbs.getY(), bedrockAbs.getZ(), "north");
+            helper.assertTrue(brokeBedrock && helper.getLevel().getBlockState(bedrockAbs).isAir(),
+                    "Creative mineBlockFace must break bedrock in 1 tick");
+
+            // Second break in the SAME tick must be rejected by 1-break/tick cap (no survival fall-through)
+            boolean secondSameTick = tb.bridge().raw.mineBlockFace(stoneAbs.getX(), stoneAbs.getY(), stoneAbs.getZ(), "north");
+            helper.assertTrue(!secondSameTick && !helper.getLevel().getBlockState(stoneAbs).isAir(),
+                    "Creative mineBlockFace must enforce 1 creative break per tick");
+
+            // Next tick with iron_sword: canAttackBlock==false in Creative -> sensors -1/0.0/false & break refused
+            tb.player().getInventory().setItem(0, new ItemStack(Items.IRON_SWORD));
+            tb.bridge().beginServerTick(tb.player(), null);
+            helper.assertTrue(tb.bridge().sensors.estimateMineTicks(stoneAbs.getX(), stoneAbs.getY(), stoneAbs.getZ()) == -1
+                            && tb.bridge().sensors.getDestroyProgressPerTick(stoneAbs.getX(), stoneAbs.getY(), stoneAbs.getZ()) == 0.0f
+                            && tb.bridge().sensors.getEffectiveDestroySpeed(0, stoneAbs.getX(), stoneAbs.getY(), stoneAbs.getZ()) == 0.0f
+                            && !tb.bridge().sensors.canBreakWithHeldItem(stoneAbs.getX(), stoneAbs.getY(), stoneAbs.getZ()),
+                    "Creative sword must report -1/0.0/false across sensors");
+            boolean swordBreak = tb.bridge().raw.mineBlockFace(stoneAbs.getX(), stoneAbs.getY(), stoneAbs.getZ(), "north");
+            helper.assertTrue(!swordBreak && !helper.getLevel().getBlockState(stoneAbs).isAir(),
+                    "Creative mineBlockFace must NOT break block with sword");
+
+            // Empty hand on next tick breaks stone in 1 tick
+            tb.player().getInventory().setItem(0, ItemStack.EMPTY);
+            tb.bridge().beginServerTick(tb.player(), null);
+            helper.assertTrue(tb.bridge().raw.mineBlockFace(stoneAbs.getX(), stoneAbs.getY(), stoneAbs.getZ(), "north")
+                            && helper.getLevel().getBlockState(stoneAbs).isAir(),
+                    "Creative mineBlockFace must break stone in 1 tick on next tick");
+
+            // Switching back to Survival restores bedrock unbreakable
+            helper.setBlock(bedrockRel, Blocks.BEDROCK);
+            tb.player().setGameMode(GameType.SURVIVAL);
+            tb.bridge().beginServerTick(tb.player(), null);
+            helper.assertTrue(tb.bridge().sensors.estimateMineTicks(bedrockAbs.getX(), bedrockAbs.getY(), bedrockAbs.getZ()) == -1,
+                    "Survival must report bedrock estimateMineTicks==-1");
+            helper.assertTrue(!tb.bridge().raw.mineBlockFace(bedrockAbs.getX(), bedrockAbs.getY(), bedrockAbs.getZ(), "north"),
+                    "Survival must not break bedrock");
+
+            helper.succeed();
+        } finally {
+            removeTestBot(helper, tb);
+        }
+    }
+
+    @GameTest(template = "empty_11x11", timeoutTicks = 100)
+    public static void creativeFlightAndSafeSurvivalExit(GameTestHelper helper) {
+        fillStoneFloor(helper, 1, 9, 1, 1, 9);
+        TestBot tb = spawnTestBot(helper, 5.5, 2.0, 5.5);
+        try {
+            tb.player().setGameMode(GameType.CREATIVE);
+            tb.bridge().beginServerTick(tb.player(), null);
+            helper.assertTrue(tb.bridge().self.isCreative() && tb.bridge().self.mayFly(),
+                    "Creative companion must report isCreative and mayFly");
+            helper.assertTrue(tb.bridge().raw.setFlying(true) && tb.bridge().self.isFlying(),
+                    "setFlying(true) must succeed in Creative");
+
+            double startY = tb.player().getY();
+            tb.bridge().raw.setControls(0.0f, 0.0f, true, false, false);
+            for (int i = 0; i < 10; i++) {
+                tb.player().tick();
+            }
+            double ascendedY = tb.player().getY();
+            helper.assertTrue(ascendedY > startY + 0.5,
+                    "Creative flight jump must ascend Y (start=" + startY + ", ascended=" + ascendedY + ")");
+
+            tb.bridge().raw.setControls(0.0f, 0.0f, false, true, false);
+            for (int i = 0; i < 6; i++) {
+                tb.player().tick();
+            }
+            double descendedY = tb.player().getY();
+            helper.assertTrue(descendedY < ascendedY - 0.1,
+                    "Creative flight sneak must descend Y (ascended=" + ascendedY + ", descended=" + descendedY + ")");
+            helper.assertTrue(tb.player().fallDistance == 0.0f,
+                    "Creative flight must keep fallDistance at 0.0, got: " + tb.player().fallDistance);
+
+            // Switch to Survival mid-air -> clears mayfly/flying, resets fallDistance, refuses setFlying(true)
+            tb.player().setGameMode(GameType.SURVIVAL);
+            tb.bridge().beginServerTick(tb.player(), null);
+            helper.assertTrue(!tb.bridge().self.mayFly() && !tb.bridge().self.isFlying(),
+                    "Survival switch must clear mayFly and flying (mode=" + tb.bridge().self.getGameMode()
+                            + ", mayFly=" + tb.bridge().self.mayFly()
+                            + ", flying=" + tb.bridge().self.isFlying()
+                            + ", abMayfly=" + tb.player().getAbilities().mayfly
+                            + ", abFlying=" + tb.player().getAbilities().flying
+                            + ", creative=" + tb.player().isCreative() + ")");
+            helper.assertTrue(tb.player().fallDistance == 0.0f,
+                    "Exiting Creative mid-air must reset fallDistance to 0.0");
+            helper.assertTrue(!tb.bridge().raw.setFlying(true),
+                    "setFlying(true) must return false in Survival");
+
+            helper.succeed();
+        } finally {
+            removeTestBot(helper, tb);
+        }
+    }
+
+    @GameTest(template = "empty_11x11", timeoutTicks = 100)
+    public static void creativeSetSlotComponentsAndSecurity(GameTestHelper helper) {
+        TestBot tb = spawnTestBot(helper, 5.5, 2.0, 5.5);
+        try {
+            // Strictly rejected in Survival
+            tb.player().setGameMode(GameType.SURVIVAL);
+            tb.bridge().beginServerTick(tb.player(), null);
+            helper.assertTrue(!tb.bridge().raw.creativeSetSlot(0, "minecraft:stone", 64),
+                    "creativeSetSlot must return false in Survival");
+            helper.assertTrue(tb.player().getInventory().getItem(0).isEmpty(),
+                    "Survival inventory slot must remain empty after rejected creativeSetSlot");
+
+            // Creative valid set + offhand + DataComponents + clearing
+            tb.player().setGameMode(GameType.CREATIVE);
+            tb.bridge().beginServerTick(tb.player(), null);
+            helper.assertTrue(tb.bridge().raw.creativeSetSlot(0, "minecraft:stone", 64),
+                    "creativeSetSlot must set slot 0 to 64 stone in Creative");
+            helper.assertTrue(tb.player().getInventory().getItem(0).is(Items.STONE)
+                            && tb.player().getInventory().getItem(0).getCount() == 64,
+                    "Slot 0 must hold 64 stone");
+
+            helper.assertTrue(tb.bridge().raw.creativeSetSlot(40, "minecraft:stick", 99, "{\"minecraft:max_stack_size\":16}"),
+                    "creativeSetSlot must apply DataComponents and set offhand slot 40");
+            ItemStack off = tb.player().getInventory().offhand.get(0);
+            helper.assertTrue(off.is(Items.STICK) && off.getCount() == 16,
+                    "Offhand stack must clamp to DataComponents max_stack_size=16, got count=" + off.getCount());
+
+            // Clearing via count=0 and minecraft:air
+            helper.assertTrue(tb.bridge().raw.creativeSetSlot(0, "minecraft:stone", 0)
+                            && tb.player().getInventory().getItem(0).isEmpty(),
+                    "count=0 must clear slot 0");
+            helper.assertTrue(tb.bridge().raw.creativeSetSlot(40, "minecraft:air", 1)
+                            && tb.player().getInventory().offhand.get(0).isEmpty(),
+                    "minecraft:air must clear offhand slot 40");
+
+            // Blocked unknown / OP / crash items
+            helper.assertTrue(!tb.bridge().raw.creativeSetSlot(1, "nonexistent:foo_item", 1),
+                    "Unknown item ID must be rejected (no silent AIR)");
+            helper.assertTrue(!tb.bridge().raw.creativeSetSlot(1, "minecraft:command_block", 1),
+                    "command_block must be blocked");
+            helper.assertTrue(!tb.bridge().raw.creativeSetSlot(1, "minecraft:command_block_minecart", 1),
+                    "command_block_minecart must be blocked");
+            helper.assertTrue(!tb.bridge().raw.creativeSetSlot(1, "minecraft:debug_stick", 1),
+                    "debug_stick must be blocked");
+            helper.assertTrue(!tb.bridge().raw.creativeSetSlot(41, "minecraft:stone", 1),
+                    "Out-of-range slot 41 must be rejected");
+
+            // Verify ModdedInspectorService.searchItems
+            JsonObject stoneRes = dev.minefriend.modded.ModdedInspectorService.searchItems(
+                    helper.getLevel(), "command_block", "minecraft", "", 10);
+            boolean sawBlockedCmd = false;
+            for (var el : stoneRes.getAsJsonArray("items")) {
+                JsonObject o = el.getAsJsonObject();
+                if ("minecraft:command_block".equals(o.get("id").getAsString())
+                        && o.has("creative_blocked") && o.get("creative_blocked").getAsBoolean()) {
+                    sawBlockedCmd = true;
+                }
+            }
+            helper.assertTrue(sawBlockedCmd, "searchItems must find minecraft:command_block and flag creative_blocked=true");
+
+            JsonObject logsRes = dev.minefriend.modded.ModdedInspectorService.searchItems(
+                    helper.getLevel(), "", "minecraft", "logs", 5);
+            helper.assertTrue(logsRes.getAsJsonArray("items").size() >= 1,
+                    "searchItems tag='logs' filter must return matching log items");
+
+            helper.succeed();
+        } finally {
+            removeTestBot(helper, tb);
+        }
+    }
+
+    @GameTest(template = "empty_11x11", timeoutTicks = 100)
+    public static void creativePlacementAndAdventureRestriction(GameTestHelper helper) {
+        fillStoneFloor(helper, 1, 9, 1, 1, 9);
+        BlockPos supportRel = new BlockPos(5, 1, 4);
+        BlockPos aboveRel = new BlockPos(5, 2, 4);
+        helper.setBlock(aboveRel, Blocks.AIR);
+
+        TestBot tb = spawnTestBot(helper, 5.5, 2.0, 2.5);
+        try {
+            tb.player().setGameMode(GameType.CREATIVE);
+            tb.player().getInventory().setItem(0, new ItemStack(Items.COBBLESTONE, 1));
+            tb.player().getInventory().selected = 0;
+            tb.bridge().beginServerTick(tb.player(), null);
+
+            BlockPos supAbs = helper.absolutePos(supportRel);
+            BlockPos aboveAbs = helper.absolutePos(aboveRel);
+            boolean placed = tb.bridge().raw.placeBlockFace(
+                    supAbs.getX(), supAbs.getY(), supAbs.getZ(), "up",
+                    supAbs.getX() + 0.5, supAbs.getY() + 1.0, supAbs.getZ() + 0.5,
+                    "main", false);
+            helper.assertTrue(placed && helper.getLevel().getBlockState(aboveAbs).is(Blocks.COBBLESTONE),
+                    "Creative placeBlockFace must place cobblestone");
+            helper.assertTrue(tb.player().getInventory().getItem(0).getCount() == 1,
+                    "Creative placement must NOT consume stack count");
+
+            // Adventure mode without can_break -> sensors report -1 and mineBlockFace returns false
+            tb.player().setGameMode(GameType.ADVENTURE);
+            tb.player().getInventory().setItem(0, new ItemStack(Items.IRON_PICKAXE));
+            tb.bridge().beginServerTick(tb.player(), null);
+            helper.assertTrue(tb.bridge().sensors.estimateMineTicks(aboveAbs.getX(), aboveAbs.getY(), aboveAbs.getZ()) == -1
+                            && tb.bridge().sensors.getDestroyProgressPerTick(aboveAbs.getX(), aboveAbs.getY(), aboveAbs.getZ()) == 0.0f
+                            && !tb.bridge().sensors.canBreakWithHeldItem(aboveAbs.getX(), aboveAbs.getY(), aboveAbs.getZ()),
+                    "Adventure mode without can_break must report -1/0.0/false");
+            helper.assertTrue(!tb.bridge().raw.mineBlockFace(aboveAbs.getX(), aboveAbs.getY(), aboveAbs.getZ(), "north")
+                            && helper.getLevel().getBlockState(aboveAbs).is(Blocks.COBBLESTONE),
+                    "Adventure mode without can_break must NOT break cobblestone");
+
+            helper.succeed();
+        } finally {
+            removeTestBot(helper, tb);
+        }
+    }
 }

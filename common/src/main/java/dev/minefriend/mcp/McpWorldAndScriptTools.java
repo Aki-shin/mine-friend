@@ -832,6 +832,8 @@ final class McpWorldAndScriptTools {
         String recipeQuery = McpAuthAndSessionGuard.strArg(args, "query", "");
         String recipeMode = McpAuthAndSessionGuard.strArg(args, "mode", "produces");
         String recipeType = McpAuthAndSessionGuard.strArg(args, "recipe_type", "");
+        String modIdFilter = McpAuthAndSessionGuard.strArg(args, "mod_id", "");
+        String tagFilter = McpAuthAndSessionGuard.strArg(args, "tag", "");
         int recipeLimit = McpAuthAndSessionGuard.intArg(args, "max_results", 20);
         int x = McpAuthAndSessionGuard.intArg(args, "x", 0);
         int y = McpAuthAndSessionGuard.intArg(args, "y", 64);
@@ -984,6 +986,8 @@ final class McpWorldAndScriptTools {
                     case "search_recipes" -> ModdedInspectorService.searchRecipes(
                             bot.serverLevel(), srv.getRecipeManager(), recipeQuery, recipeMode, recipeType, recipeLimit);
                     case "list_recipe_types" -> ModdedInspectorService.listRecipeTypes(srv.getRecipeManager());
+                    case "search_items" -> ModdedInspectorService.searchItems(
+                            bot.serverLevel(), recipeQuery, modIdFilter, tagFilter, recipeLimit);
                     default -> throw new IllegalArgumentException("Unsupported inspect_modded_content action: " + action);
                 };
             }, 5000L);
@@ -998,6 +1002,11 @@ final class McpWorldAndScriptTools {
         if (srv != null && "list_recipe_types".equals(action)) {
             JsonObject result = runtime.callOnServerThread(srv, () ->
                     ModdedInspectorService.listRecipeTypes(srv.getRecipeManager()), 5000L);
+            return McpAuthAndSessionGuard.toolTextSuccess(result);
+        }
+        if (srv != null && "search_items".equals(action)) {
+            JsonObject result = runtime.callOnServerThread(srv, () ->
+                    ModdedInspectorService.searchItems(srv.overworld(), recipeQuery, modIdFilter, tagFilter, recipeLimit), 5000L);
             return McpAuthAndSessionGuard.toolTextSuccess(result);
         }
         if (srv != null) {
@@ -1016,6 +1025,7 @@ final class McpWorldAndScriptTools {
                 entityId, afterTicks,
                 slot, mouseButton, clickMode,
                 recipeQuery, recipeMode, recipeType, recipeLimit,
+                modIdFilter, tagFilter,
                 includeFluids
         );
         return McpAuthAndSessionGuard.toolTextSuccess(result);
@@ -1086,7 +1096,8 @@ final class McpWorldAndScriptTools {
             if (snap.has("self") && snap.get("self").isJsonObject()) {
                 JsonObject self = snap.getAsJsonObject("self");
                 for (String sk : new String[]{
-                        "pos", "health", "food", "armor_value", "xp_level", "in_lava", "on_fire",
+                        "pos", "health", "food", "armor_value", "xp_level", "game_mode", "is_creative", "may_fly", "flying",
+                        "on_ground", "height_above_ground", "in_lava", "on_fire",
                         "is_passenger", "external_container_open", "main_hand_durability", "under_water", "air_supply",
                         "block_light", "sky_light", "active_effects", "last_damage"
                 }) {
@@ -1143,7 +1154,8 @@ final class McpWorldAndScriptTools {
                 JsonObject compactSelf = new JsonObject();
                 for (String sk : new String[]{
                         "pos", "health", "max_health", "food", "main_hand", "off_hand", "armor",
-                        "armor_value", "xp_level", "in_lava", "on_fire", "is_passenger", "external_container_open",
+                        "armor_value", "xp_level", "game_mode", "is_creative", "may_fly", "flying",
+                        "on_ground", "height_above_ground", "in_lava", "on_fire", "is_passenger", "external_container_open",
                         "main_hand_durability", "under_water", "air_supply", "block_light", "sky_light",
                         "active_effects", "last_damage"
                 }) {
