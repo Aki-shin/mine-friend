@@ -40,7 +40,7 @@ import java.util.function.LongSupplier;
  * MUST NEVER introduce its own {@code synchronized} lock or hold a back-reference to {@link CompanionInstance}.
  * All state-mutating methods are invoked under {@link CompanionInstance}'s existing lifecycle synchronization.
  */
-final class CompanionPerceptionMonitor {
+public final class CompanionPerceptionMonitor {
     private record AttentionTarget(UUID speakerUuid, long untilMs) {}
 
     private final LongSupplier clockMs;
@@ -79,11 +79,11 @@ final class CompanionPerceptionMonitor {
     private long lastNovelScanMs = 0L;
     private long lastNovelBlockEventMs = 0L;
 
-    CompanionPerceptionMonitor() {
+    public CompanionPerceptionMonitor() {
         this(System::currentTimeMillis);
     }
 
-    CompanionPerceptionMonitor(LongSupplier clockMs) {
+    public CompanionPerceptionMonitor(LongSupplier clockMs) {
         this.clockMs = clockMs != null ? clockMs : System::currentTimeMillis;
     }
 
@@ -148,7 +148,7 @@ final class CompanionPerceptionMonitor {
         }
     }
 
-    void onCompanionItemPickedUp(CompanionServerPlayer bot, ItemEntity ie, int amount, EventBusQueue eventBus) {
+    public void onCompanionItemPickedUp(CompanionServerPlayer bot, ItemEntity ie, int amount, EventBusQueue eventBus) {
         if (bot == null || ie == null || amount <= 0 || eventBus == null) return;
         Entity owner = ie.getOwner();
         if (!(owner instanceof Player giver) || giver.getUUID().equals(bot.getUUID())) {
@@ -169,7 +169,7 @@ final class CompanionPerceptionMonitor {
         pendingPickupCounts.merge(itemId, amount, Integer::sum);
     }
 
-    void maybeFlushPendingPickups(long nowMs, EventBusQueue eventBus) {
+    public void maybeFlushPendingPickups(long nowMs, EventBusQueue eventBus) {
         if (!pendingPickupCounts.isEmpty() && (nowMs - pendingPickupWindowStartMs) >= 1000L) {
             flushPendingItemPickups(eventBus);
         }
@@ -462,7 +462,7 @@ final class CompanionPerceptionMonitor {
         return h;
     }
 
-    void tickHostileNoticed(CompanionServerPlayer bot, long nowMs, EventBusQueue eventBus) {
+    public void tickHostileNoticed(CompanionServerPlayer bot, long nowMs, EventBusQueue eventBus) {
         if (bot == null || eventBus == null || !eventBus.hasActiveWaiter()) return;
         if ((nowMs - lastHostileCheckMs) < 1000L || (nowMs - lastHostileEventMs) < 20_000L) {
             return;

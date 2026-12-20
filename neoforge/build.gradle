@@ -3,6 +3,13 @@ plugins {
     id 'net.neoforged.moddev'
 }
 
+sourceSets {
+    gametest {
+        compileClasspath += sourceSets.main.output + configurations.compileClasspath
+        runtimeClasspath += output + sourceSets.main.output + configurations.runtimeClasspath
+    }
+}
+
 dependencies {
     implementation files(rootProject.file('libs/rhino-shaded.jar'))
     compileOnly 'de.maxhenkel.voicechat:voicechat-api:2.5.36'
@@ -22,12 +29,24 @@ neoForge {
         "${mod_id}" {
             sourceSet sourceSets.main
         }
+        "${mod_id}_gametest" {
+            sourceSet sourceSets.gametest
+        }
     }
     runs {
         server {
             server()
             gameDirectory = file("${System.getProperty('user.home')}/AppData/Local/mine-friend-build/test-server")
             programArgument '--nogui'
+            loadedMods = [mods."${mod_id}"]
+            project.dependencies.add(additionalRuntimeClasspathConfiguration.name, rootProject.files('libs/rhino-shaded.jar'))
+        }
+        gameTestServer {
+            type = 'gameTestServer'
+            gameDirectory = file("${System.getProperty('user.home')}/AppData/Local/mine-friend-build/gametest-server")
+            systemProperty 'neoforge.enabledGameTestNamespaces', mod_id
+            systemProperty 'minefriend.mcp.disabled', 'true'
+            loadedMods = [mods."${mod_id}", mods."${mod_id}_gametest"]
             project.dependencies.add(additionalRuntimeClasspathConfiguration.name, rootProject.files('libs/rhino-shaded.jar'))
         }
     }

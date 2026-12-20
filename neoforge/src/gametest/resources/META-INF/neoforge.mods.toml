@@ -1,0 +1,9 @@
+modLoader="javafml"
+loaderVersion="[4,)"
+license="MIT"
+
+[[mods]]
+modId="minefriend_gametest"
+version="1.0.0"
+displayName="MineFriend GameTests"
+description="Automated zero-LLM in-world NeoForge GameTests for MineFriend perception and physics."

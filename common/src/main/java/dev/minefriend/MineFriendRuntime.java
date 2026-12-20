@@ -140,10 +140,15 @@ public final class MineFriendRuntime {
         }
         MineFriendVoiceApi.notifyWorkspaceReady(config.getBaseDir());
 
-        this.mcpServer = new EmbeddedMcpServer(this);
-        this.mcpServer.start(config.getMcpHost(), config.getMcpPort());
-        Constants.LOG.info("MineFriend v{} ready! MCP: http://{}:{}/mcp | Workspace: {}",
-                EmbeddedMcpServer.MOD_VERSION, config.getMcpHost(), config.getMcpPort(), config.getBaseDir().toAbsolutePath());
+        if (!Boolean.getBoolean("minefriend.mcp.disabled")) {
+            this.mcpServer = new EmbeddedMcpServer(this);
+            this.mcpServer.start(config.getMcpHost(), config.getMcpPort());
+            Constants.LOG.info("MineFriend v{} ready! MCP: http://{}:{}/mcp | Workspace: {}",
+                    EmbeddedMcpServer.MOD_VERSION, config.getMcpHost(), config.getMcpPort(), config.getBaseDir().toAbsolutePath());
+        } else {
+            Constants.LOG.info("MineFriend v{} ready (MCP HTTP disabled via -Dminefriend.mcp.disabled=true) | Workspace: {}",
+                    EmbeddedMcpServer.MOD_VERSION, config.getBaseDir().toAbsolutePath());
+        }
     }
 
     private boolean isStandaloneRootAllowed() {
