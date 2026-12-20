@@ -1,4 +1,4 @@
-// Auto-generated TypeScript definitions for MineFriend v3.6.1 (Pragmatic Perception + Body Reflexes + Multi-Pack Core + Death 3D Voice + Capabilities/Delayed Probes).
+// Auto-generated TypeScript definitions for MineFriend v3.8.2 (Option A Living Mind + Player Action Feed + Canonical Fluids + Creative/Adventure).
 // Pragmatic Perception: near-field (`<= 12m`) `getBlockId`/`getFluidAt`, `NavComputeApi`, and `friend.pos`/`distance` are directly readable without `"occluded"` raycast blocks;
 // `scanBlocks`/`scanSurfaceBlocks`/`scanBlockEntities`/`scanDistinctBlocks` filter by `hasExposedFace` (blocks buried ore X-ray while keeping open caves/trees/structures visible);
 // `hostile_noticed`, `novel_block_seen`, `item_received`, and `friend_state_changed` use visual LOS to prevent underground cave spam.
@@ -711,6 +711,8 @@ export interface BotContext {
     /** Returns slot layout with `mayPlace` probed against `probeItemId` (if provided), carried stack, up to 36 distinct inventory items, or `minecraft:stone` solely when inventory is empty. */
     getContainerSlotLayout(probeItemId?: string): ContainerSlotLayoutView[];
     canPlaceItemId(containerSlotIndex: number, itemId: string): boolean;
+    /** Returns compact JSON array of recent real human player actions witnessed at capture time (`<=30s`, `<=24m`); always valid JSON (`"[]"` when empty). */
+    getRecentPlayerActionsJson(maxAgeSec: number, maxDist: number): string;
     canPlaceInContainerSlot(containerSlotIndex: number, playerInvSlot: number): boolean;
     getContainerSize(): number;
     getContainerType(): string;

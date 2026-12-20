@@ -1226,33 +1226,44 @@ public final class CompanionInstance {
                 var cluster = runtime.getFriendActionTrackerFor(human).getLatestBuildCluster(lastConsumedBuildSeq);
                 if (cluster != null) {
                     lastConsumedBuildSeq = cluster.seq();
-                    JsonObject fb = new JsonObject();
-                    fb.addProperty("friend", human.getGameProfile().getName());
-                    fb.addProperty("count", cluster.count());
-                    fb.addProperty("sample_block", cluster.sampleBlock());
-                    JsonObject bbox = new JsonObject();
-                    JsonArray bMin = new JsonArray();
-                    bMin.add(cluster.minX());
-                    bMin.add(cluster.minY());
-                    bMin.add(cluster.minZ());
-                    JsonArray bMax = new JsonArray();
-                    bMax.add(cluster.maxX());
-                    bMax.add(cluster.maxY());
-                    bMax.add(cluster.maxZ());
-                    bbox.add("min", bMin);
-                    bbox.add("max", bMax);
-                    fb.add("bbox", bbox);
-                    eventBus.publish("friend_built",
-                            human.getGameProfile().getName() + " placed " + cluster.count() + " blocks ("
-                                    + cluster.sampleBlock() + ") in [" + cluster.minX() + "," + cluster.minY() + "," + cluster.minZ()
-                                    + " .. " + cluster.maxX() + "," + cluster.maxY() + "," + cluster.maxZ() + "]",
-                            fb);
+                    if (companion.distanceToSqr(human) > 16.0 * 16.0) {
+                        JsonObject fb = new JsonObject();
+                        fb.addProperty("friend", human.getGameProfile().getName());
+                        fb.addProperty("count", cluster.count());
+                        fb.addProperty("sample_block", cluster.sampleBlock());
+                        JsonObject bbox = new JsonObject();
+                        JsonArray bMin = new JsonArray();
+                        bMin.add(cluster.minX());
+                        bMin.add(cluster.minY());
+                        bMin.add(cluster.minZ());
+                        JsonArray bMax = new JsonArray();
+                        bMax.add(cluster.maxX());
+                        bMax.add(cluster.maxY());
+                        bMax.add(cluster.maxZ());
+                        bbox.add("min", bMin);
+                        bbox.add("max", bMax);
+                        fb.add("bbox", bbox);
+                        eventBus.publish("friend_built",
+                                human.getGameProfile().getName() + " placed " + cluster.count() + " blocks ("
+                                        + cluster.sampleBlock() + ") in [" + cluster.minX() + "," + cluster.minY() + "," + cluster.minZ()
+                                        + " .. " + cluster.maxX() + "," + cluster.maxY() + "," + cluster.maxZ() + "]",
+                                fb);
+                    }
                 }
             }
             perceptionMonitor.tickHostileNoticed(companion, nowMs, eventBus);
             perceptionMonitor.tickNovelBlockSeen(companion, nowMs, key, agentState, eventBus);
+            perceptionMonitor.tickPlayerActionFeed(companion, runtime, nowMs, config.isBrainEnabled(),
+                    jsBrain != null && jsBrain.isPassiveBranchActive(), eventBus);
             perceptionMonitor.tickActionStallWatchdog(companion, nowMs, config.isBrainEnabled(), jsBrain, hardwareBridge, eventBus);
         }
+
+        // 20Hz motion ring + canonical fluid-contact detection (outside 1s goal eval!)
+        perceptionMonitor.tickBotMotionHistory(companion);
+        perceptionMonitor.tickFluidContact(companion, nowMs, config.isBrainEnabled(),
+                jsBrain != null ? jsBrain.getActiveBranchName() : "idle",
+                jsBrain == null || jsBrain.isPassiveBranchActive(),
+                eventBus);
 
         companion.tickGesture(human);
 

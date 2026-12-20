@@ -9,8 +9,12 @@
     "ConnectionAccessor",
     "DisplayAccessor",
     "MinecraftServerMixin",
+    "PlayerAttackMixin",
+    "PlayerInteractTriggerMixin",
     "PlayerListMixin",
     "ServerLevelSoundMixin",
+    "ServerPlayerActionMixin",
+    "ServerPlayerGameModeMixin",
     "TextDisplayAccessor"
   ],
   "client": [

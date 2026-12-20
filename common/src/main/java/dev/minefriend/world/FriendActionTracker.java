@@ -176,51 +176,55 @@ public final class FriendActionTracker {
 
         int brokenDelta = 0;
         int placedDelta = 0;
-        Iterator<Map.Entry<BlockPos, WatchedBlock>> it = watchedBlocks.entrySet().iterator();
-        while (it.hasNext()) {
-            Map.Entry<BlockPos, WatchedBlock> entry = it.next();
-            BlockPos bp = entry.getKey();
-            WatchedBlock wb = entry.getValue();
-            if (tickCounter - wb.tickAdded > 40 || bp.distToCenterSqr(pos) > 64.0 || !level.isLoaded(bp)) {
-                it.remove();
-                continue;
-            }
-            BlockState st = level.getBlockState(bp);
-            String curId = BuiltInRegistries.BLOCK.getKey(st.getBlock()).toString();
-            if (!curId.equals(wb.blockId)) {
-                boolean wasAir = "minecraft:air".equals(wb.blockId)
-                        || "minecraft:cave_air".equals(wb.blockId)
-                        || "minecraft:void_air".equals(wb.blockId);
-                boolean isAir = st.isAir();
-                if (!wasAir && isAir) {
-                    brokenDelta++;
-                    lastChangedBlockId = wb.blockId;
-                } else if (wasAir && !isAir && st.getFluidState().isEmpty()) {
-                    placedDelta++;
-                    lastChangedBlockId = curId;
-                    recordBuildPlacement(bp, curId);
+        // On server levels, exact Mixin hooks feed block counters & build clusters (zero double-counting).
+        // Standalone client mode has no server Mixins, so retain raycast watchedBlocks fallback there.
+        if (level.isClientSide) {
+            Iterator<Map.Entry<BlockPos, WatchedBlock>> it = watchedBlocks.entrySet().iterator();
+            while (it.hasNext()) {
+                Map.Entry<BlockPos, WatchedBlock> entry = it.next();
+                BlockPos bp = entry.getKey();
+                WatchedBlock wb = entry.getValue();
+                if (tickCounter - wb.tickAdded > 40 || bp.distToCenterSqr(pos) > 64.0 || !level.isLoaded(bp)) {
+                    it.remove();
+                    continue;
                 }
-                it.remove();
+                BlockState st = level.getBlockState(bp);
+                String curId = BuiltInRegistries.BLOCK.getKey(st.getBlock()).toString();
+                if (!curId.equals(wb.blockId)) {
+                    boolean wasAir = "minecraft:air".equals(wb.blockId)
+                            || "minecraft:cave_air".equals(wb.blockId)
+                            || "minecraft:void_air".equals(wb.blockId);
+                    boolean isAir = st.isAir();
+                    if (!wasAir && isAir) {
+                        brokenDelta++;
+                        lastChangedBlockId = wb.blockId;
+                    } else if (wasAir && !isAir && st.getFluidState().isEmpty()) {
+                        placedDelta++;
+                        lastChangedBlockId = curId;
+                        recordBuildPlacement(bp, curId);
+                    }
+                    it.remove();
+                }
             }
-        }
 
-        // Watch the block the friend is looking at and the adjacent placement air cell
-        Vec3 eye = friend.getEyePosition();
-        Vec3 end = eye.add(friend.getViewVector(1.0f).scale(5.8));
-        BlockHitResult hit = level.clip(new ClipContext(eye, end, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, friend));
-        if (hit.getType() == HitResult.Type.BLOCK) {
-            BlockPos hitPos = hit.getBlockPos().immutable();
-            String hitId = BuiltInRegistries.BLOCK.getKey(level.getBlockState(hitPos).getBlock()).toString();
-            watchedBlocks.put(hitPos, new WatchedBlock(hitId, tickCounter));
+            // Watch the block the friend is looking at and the adjacent placement air cell
+            Vec3 eye = friend.getEyePosition();
+            Vec3 end = eye.add(friend.getViewVector(1.0f).scale(5.8));
+            BlockHitResult hit = level.clip(new ClipContext(eye, end, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, friend));
+            if (hit.getType() == HitResult.Type.BLOCK) {
+                BlockPos hitPos = hit.getBlockPos().immutable();
+                String hitId = BuiltInRegistries.BLOCK.getKey(level.getBlockState(hitPos).getBlock()).toString();
+                watchedBlocks.put(hitPos, new WatchedBlock(hitId, tickCounter));
 
-            BlockPos placePos = hitPos.relative(hit.getDirection()).immutable();
-            BlockState placeSt = level.getBlockState(placePos);
-            if (placeSt.isAir()) {
-                watchedBlocks.put(placePos, new WatchedBlock("minecraft:air", tickCounter));
-            }
-            while (watchedBlocks.size() > MAX_WATCHED_POSITIONS) {
-                BlockPos oldest = watchedBlocks.keySet().iterator().next();
-                watchedBlocks.remove(oldest);
+                BlockPos placePos = hitPos.relative(hit.getDirection()).immutable();
+                BlockState placeSt = level.getBlockState(placePos);
+                if (placeSt.isAir()) {
+                    watchedBlocks.put(placePos, new WatchedBlock("minecraft:air", tickCounter));
+                }
+                while (watchedBlocks.size() > MAX_WATCHED_POSITIONS) {
+                    BlockPos oldest = watchedBlocks.keySet().iterator().next();
+                    watchedBlocks.remove(oldest);
+                }
             }
         }
 
@@ -247,6 +251,29 @@ public final class FriendActionTracker {
         currentOffHand = itemId(friend.getOffhandItem());
         currentCrouching = friend.isCrouching();
         currentSprinting = friend.isSprinting();
+    }
+
+    public synchronized void recordServerBlockChange(BlockPos bp, String blockId, boolean placed) {
+        if (blockId != null && !blockId.isEmpty()) {
+            lastChangedBlockId = blockId;
+        }
+        TickSample tail = samples.peekLast();
+        if (placed) {
+            sumPlaced++;
+            if (tail != null) {
+                samples.removeLast();
+                samples.addLast(new TickSample(tail.distMoved, tail.swings, tail.broken, tail.placed + 1, tail.hurts));
+            }
+            if (bp != null) {
+                recordBuildPlacement(bp, blockId != null ? blockId : "unknown");
+            }
+        } else {
+            sumBroken++;
+            if (tail != null) {
+                samples.removeLast();
+                samples.addLast(new TickSample(tail.distMoved, tail.swings, tail.broken + 1, tail.placed, tail.hurts));
+            }
+        }
     }
 
     public synchronized FriendTelemetryView getSnapshot() {

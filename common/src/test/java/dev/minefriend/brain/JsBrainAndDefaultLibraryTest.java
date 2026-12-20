@@ -916,6 +916,7 @@ class JsBrainAndDefaultLibraryTest {
         assertEquals(0, afterSecond.get(0).getData().get("remaining_queue_size").getAsInt());
         assertEquals("queue_completed", afterSecond.get(1).getType());
         assertEquals(0, afterSecond.get(1).getData().get("remaining_queue_size").getAsInt());
+        assertEquals("self", afterSecond.get(1).getData().get("source").getAsString());
 
         JsonObject t3 = new JsonObject();
         t3.addProperty("id", "task3");

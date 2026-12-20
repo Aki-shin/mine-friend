@@ -52,6 +52,7 @@ public final class MineFriendRuntime {
     private final ServerCompanionManager serverCompanionManager = new ServerCompanionManager();
     private final FriendActionTracker friendActionTracker = new FriendActionTracker();
     private final ConcurrentHashMap<UUID, FriendActionTracker> friendTrackers = new ConcurrentHashMap<>();
+    private final dev.minefriend.world.PlayerActionFeed playerActionFeed = new dev.minefriend.world.PlayerActionFeed();
     private final ConcurrentHashMap<String, Long> recentSelfMessages = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Long> recentServerMessages = new ConcurrentHashMap<>();
     private final java.util.concurrent.atomic.AtomicLong lastServerMessageEventMs = new java.util.concurrent.atomic.AtomicLong(0L);
@@ -210,12 +211,26 @@ public final class MineFriendRuntime {
         return this.modKnowledge;
     }
     public FriendActionTracker getFriendActionTracker() { return friendActionTracker; }
+    public dev.minefriend.world.PlayerActionFeed getPlayerActionFeed() { return playerActionFeed; }
     public ServerCompanionManager getServerCompanionManager() { return serverCompanionManager; }
     public MinecraftServer getActiveServer() { return activeServer; }
 
     public FriendActionTracker getFriendActionTrackerFor(Player human) {
         if (human == null) return friendActionTracker;
+        if (friendTrackers.size() > 64 && !friendTrackers.containsKey(human.getUUID())) {
+            var it = friendTrackers.keySet().iterator();
+            if (it.hasNext()) {
+                it.next();
+                it.remove();
+            }
+        }
         return friendTrackers.computeIfAbsent(human.getUUID(), id -> new FriendActionTracker());
+    }
+
+    public void onServerPlayerLoggedOut(UUID playerUuid) {
+        if (playerUuid == null) return;
+        friendTrackers.remove(playerUuid);
+        playerActionFeed.removePlayer(playerUuid);
     }
 
     public void markSelfChatSent(String text) {
@@ -302,7 +317,7 @@ public final class MineFriendRuntime {
         this.activeServer = server;
 
         for (ServerPlayer sp : server.getPlayerList().getPlayers()) {
-            if (sp instanceof CompanionServerPlayer || sp.isSpectator()) continue;
+            if (!dev.minefriend.world.PerceptionPolicy.isRealHumanPlayer(sp) || sp.isSpectator()) continue;
             getFriendActionTrackerFor(sp).tick(sp.serverLevel(), sp);
         }
         serverCompanionManager.tickAll(server, this);
@@ -365,6 +380,7 @@ public final class MineFriendRuntime {
         }
         friendTrackers.clear();
         friendActionTracker.reset();
+        playerActionFeed.clear();
         recentServerMessages.clear();
         lastServerMessageEventMs.set(0L);
         ScheduledTickTask canceled;

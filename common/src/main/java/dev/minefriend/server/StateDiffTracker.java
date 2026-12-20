@@ -55,6 +55,8 @@ public final class StateDiffTracker {
         final boolean isNight;
         final String mainHand;
         final int mainHandDurability;
+        final boolean inWater;
+        final String feetFluid;
         final boolean underWater;
         final int airSupply;
         final int blockLight;
@@ -113,6 +115,8 @@ public final class StateDiffTracker {
                 boolean isNight,
                 String mainHand,
                 int mainHandDurability,
+                boolean inWater,
+                String feetFluid,
                 boolean underWater,
                 int airSupply,
                 int blockLight,
@@ -170,6 +174,8 @@ public final class StateDiffTracker {
             this.isNight = isNight;
             this.mainHand = mainHand;
             this.mainHandDurability = mainHandDurability;
+            this.inWater = inWater;
+            this.feetFluid = feetFluid != null ? feetFluid : "";
             this.underWater = underWater;
             this.airSupply = airSupply;
             this.blockLight = blockLight;
@@ -203,7 +209,7 @@ public final class StateDiffTracker {
                     inventoryTotals, learnedSkills, friendDistance, blocksBroken, blocksPlaced,
                     newMaxSeq, nearbyDropStacks, nearbyDropItems,
                     totalPathDistance, jumpEvents, waterTicks, airTicks,
-                    hasIsNight, isNight, mainHand, mainHandDurability, underWater, airSupply, blockLight, skyLight, hostilesCount, brainEnabled,
+                    hasIsNight, isNight, mainHand, mainHandDurability, inWater, feetFluid, underWater, airSupply, blockLight, skyLight, hostilesCount, brainEnabled,
                     hasVisibleFriend, friendName, friendFlying, friendFallFlying, friendSleeping, friendVehicle, hasFriendAlive, friendAlive,
                     isRaining, isThundering, onFire, inLava, sleeping, externalContainerOpen, activeEffectsSig, friendPresent, nearbyPlayersCount, gameMode, flying
             );
@@ -228,6 +234,26 @@ public final class StateDiffTracker {
             return size() > MAX_CURSORS;
         }
     };
+    private final Map<String, Long> maxFriendActionSeqByCursor = new LinkedHashMap<>(16, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, Long> eldest) {
+            return size() > MAX_CURSORS;
+        }
+    };
+
+    public long getMaxFriendActionSeq(String rawCursor) {
+        String cursor = (rawCursor == null || rawCursor.isBlank()) ? "default" : rawCursor.trim();
+        synchronized (baselines) {
+            return maxFriendActionSeqByCursor.getOrDefault(cursor, 0L);
+        }
+    }
+
+    public void advanceFriendActionSeq(String rawCursor, long seq) {
+        String cursor = (rawCursor == null || rawCursor.isBlank()) ? "default" : rawCursor.trim();
+        synchronized (baselines) {
+            maxFriendActionSeqByCursor.merge(cursor, seq, Math::max);
+        }
+    }
 
     public boolean shouldEmitSkillNames(String rawCursor, String serialized) {
         String cursor = (rawCursor == null || rawCursor.isBlank()) ? "default" : rawCursor.trim();
@@ -400,6 +426,17 @@ public final class StateDiffTracker {
                     && (cur.mainHandDurability <= 20
                             || (prev.mainHandDurability >= 0 && prev.mainHandDurability - cur.mainHandDurability >= 10))) {
                 out.addProperty("main_hand_durability", cur.mainHandDurability);
+                hasChanges = true;
+            }
+            if (prev.inWater != cur.inWater) {
+                out.addProperty("in_water", cur.inWater);
+                hasChanges = true;
+            }
+            if (!Objects.equals(prev.feetFluid, cur.feetFluid)) {
+                JsonObject ffc = new JsonObject();
+                ffc.addProperty("from", prev.feetFluid);
+                ffc.addProperty("to", cur.feetFluid);
+                out.add("feet_fluid_changed", ffc);
                 hasChanges = true;
             }
             if (prev.underWater != cur.underWater) {
@@ -749,6 +786,8 @@ public final class StateDiffTracker {
                     prevFallback.isNight,
                     prevFallback.mainHand,
                     prevFallback.mainHandDurability,
+                    prevFallback.inWater,
+                    prevFallback.feetFluid,
                     prevFallback.underWater,
                     prevFallback.airSupply,
                     prevFallback.blockLight,
@@ -798,6 +837,8 @@ public final class StateDiffTracker {
         int food = -1;
         String mainHand = "";
         int mainHandDurability = -1;
+        boolean inWater = false;
+        String feetFluid = "";
         boolean underWater = false;
         int airSupply = 300;
         int blockLight = -1;
@@ -825,6 +866,8 @@ public final class StateDiffTracker {
             food = intOr(self, "food", -1);
             mainHand = strOr(self, "main_hand", "");
             mainHandDurability = intOr(self, "main_hand_durability", -1);
+            inWater = boolOr(self, "in_water", false);
+            feetFluid = strOr(self, "feet_fluid", "");
             underWater = boolOr(self, "under_water", false);
             airSupply = intOr(self, "air_supply", 300);
             blockLight = intOr(self, "block_light", -1);
@@ -953,6 +996,8 @@ public final class StateDiffTracker {
                 isNight,
                 mainHand,
                 mainHandDurability,
+                inWater,
+                feetFluid,
                 underWater,
                 airSupply,
                 blockLight,

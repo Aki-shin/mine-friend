@@ -496,6 +496,7 @@ final class JsTaskQueue {
             qData.addProperty("task_id", head.id());
             qData.addProperty("module", head.module());
             qData.addProperty("label", head.label());
+            qData.addProperty("source", normalizeSource(head.source(), "self"));
             qData.addProperty("remaining_queue_size", remaining);
             String qSummary = "Task queue completed (last task: '" + head.label() + "')";
             eventBus.publishBatch(List.of(

@@ -79,6 +79,27 @@ public final class CompanionPerceptionMonitor {
     private long lastNovelScanMs = 0L;
     private long lastNovelBlockEventMs = 0L;
 
+    // Fluid-contact tracking (trailing 15-tick horizontal position ring + 2s dry hysteresis)
+    private static final int POS_HIST_LEN = 16;
+    private final double[] posHistX = new double[POS_HIST_LEN];
+    private final double[] posHistY = new double[POS_HIST_LEN];
+    private final double[] posHistZ = new double[POS_HIST_LEN];
+    private int posHistIdx = 0;
+    private int posHistCount = 0;
+    private boolean fluidBaselineSeeded = false;
+    private String lastFluidDim = "";
+    private String lastCanonicalFluidId = "";
+    private boolean wasInFluid = false;
+    private long lastDrySinceMs = 0L;
+    private long lastFluidContactEventMs = 0L;
+
+    // Player Action Feed proactive friend_action state (1.5s micro-batch + adaptive habituation)
+    private long lastActionFeedEmittedSeq = 0L;
+    private long lastActionFeedEventMs = 0L;
+    private long pendingActionBatchStartMs = 0L;
+    private String lastActionFeedKindSig = "";
+    private int actionFeedRepeatStreak = 0;
+
     public CompanionPerceptionMonitor() {
         this(System::currentTimeMillis);
     }
@@ -100,6 +121,16 @@ public final class CompanionPerceptionMonitor {
         this.consecutiveAirborneHoverTicks = 0;
         this.attentionTarget = null;
         this.actionStallTracker.reset();
+        this.posHistCount = 0;
+        this.posHistIdx = 0;
+        this.fluidBaselineSeeded = false;
+        this.lastFluidDim = "";
+        this.lastCanonicalFluidId = "";
+        this.wasInFluid = false;
+        this.lastDrySinceMs = 0L;
+        this.pendingActionBatchStartMs = 0L;
+        this.lastActionFeedKindSig = "";
+        this.actionFeedRepeatStreak = 0;
     }
 
     void resetOnLeaveOrDeath() {
@@ -114,6 +145,16 @@ public final class CompanionPerceptionMonitor {
         this.attentionTarget = null;
         this.novelHasLastPos = false;
         this.actionStallTracker.reset();
+        this.posHistCount = 0;
+        this.posHistIdx = 0;
+        this.fluidBaselineSeeded = false;
+        this.lastFluidDim = "";
+        this.lastCanonicalFluidId = "";
+        this.wasInFluid = false;
+        this.lastDrySinceMs = 0L;
+        this.pendingActionBatchStartMs = 0L;
+        this.lastActionFeedKindSig = "";
+        this.actionFeedRepeatStreak = 0;
     }
 
     void resetStallTracker() {
@@ -617,5 +658,191 @@ public final class CompanionPerceptionMonitor {
                     "Spotted unfamiliar block(s): " + String.join(", ", ids),
                     evData);
         }
+    }
+
+    void tickBotMotionHistory(CompanionServerPlayer bot) {
+        if (bot == null) return;
+        posHistX[posHistIdx] = bot.getX();
+        posHistY[posHistIdx] = bot.getY();
+        posHistZ[posHistIdx] = bot.getZ();
+        posHistIdx = (posHistIdx + 1) % POS_HIST_LEN;
+        if (posHistCount < POS_HIST_LEN) posHistCount++;
+    }
+
+    private boolean wasBotStationary(CompanionServerPlayer bot) {
+        if (posHistCount < 8) return true;
+        int oldestIdx = (posHistIdx - posHistCount + POS_HIST_LEN) % POS_HIST_LEN;
+        double dx = bot.getX() - posHistX[oldestIdx];
+        double dy = bot.getY() - posHistY[oldestIdx];
+        double dz = bot.getZ() - posHistZ[oldestIdx];
+        return (dx * dx + dy * dy + dz * dz) <= 0.49; // <= 0.7 blocks 3D over ~15 ticks
+    }
+
+    void tickFluidContact(
+            CompanionServerPlayer bot,
+            long nowMs,
+            boolean brainEnabled,
+            String activeBranch,
+            boolean passiveBranch,
+            EventBusQueue eventBus
+    ) {
+        if (bot == null || eventBus == null) return;
+        ServerLevel level = bot.serverLevel();
+        String dim = level.dimension().location().toString();
+        var feetFs = WorldSnapshotService.detectFeetFluidState(level, bot);
+        var eyeFs = WorldSnapshotService.detectEyeFluidState(level, bot);
+        String feetFluidId = WorldSnapshotService.canonicalFluidId(feetFs);
+        String eyeFluidId = WorldSnapshotService.canonicalFluidId(eyeFs);
+        String canonicalFluid = !eyeFluidId.isEmpty() ? eyeFluidId : feetFluidId;
+        if (canonicalFluid.isEmpty()) {
+            if (bot.isInLava()) canonicalFluid = "minecraft:lava";
+            else if (bot.isInWater()) canonicalFluid = "minecraft:water";
+        }
+        boolean inFluid = !canonicalFluid.isEmpty();
+        boolean flowing = (!feetFs.isEmpty() && !feetFs.isSource()) || (!eyeFs.isEmpty() && !eyeFs.isSource());
+
+        if (!fluidBaselineSeeded || !Objects.equals(lastFluidDim, dim)) {
+            fluidBaselineSeeded = true;
+            lastFluidDim = dim;
+            lastCanonicalFluidId = canonicalFluid;
+            wasInFluid = inFluid;
+            lastDrySinceMs = inFluid ? 0L : nowMs;
+            return;
+        }
+
+        if (!inFluid) {
+            if (wasInFluid) {
+                wasInFluid = false;
+                lastDrySinceMs = nowMs;
+            } else if (lastDrySinceMs == 0L) {
+                lastDrySinceMs = nowMs;
+            }
+            return;
+        }
+
+        boolean switchedFluidType = !lastCanonicalFluidId.isEmpty() && !lastCanonicalFluidId.equals(canonicalFluid);
+        boolean inLavaNow = bot.isInLava() || "minecraft:lava".equals(canonicalFluid);
+        boolean switchDebounced = switchedFluidType && (inLavaNow || (nowMs - lastFluidContactEventMs) >= 2_500L);
+        boolean dryLongEnough = !wasInFluid && lastDrySinceMs > 0L && (nowMs - lastDrySinceMs) >= 2_000L;
+        boolean cooledDown = (nowMs - lastFluidContactEventMs) >= 15_000L;
+        boolean shouldEmit = switchDebounced || (dryLongEnough && cooledDown);
+
+        wasInFluid = true;
+        lastCanonicalFluidId = canonicalFluid;
+        lastDrySinceMs = 0L;
+
+        if (!shouldEmit || !brainEnabled || !eventBus.hadActiveWaiterWithin(90_000L)) {
+            return;
+        }
+        lastFluidContactEventMs = nowMs;
+        boolean stationary = wasBotStationary(bot);
+        boolean inLava = bot.isInLava() || "minecraft:lava".equals(canonicalFluid);
+        boolean underWater = bot.isUnderWater() || !eyeFluidId.isEmpty();
+        boolean creative = bot.isCreative();
+        boolean severe = !creative && (inLava || !"minecraft:water".equals(canonicalFluid) || stationary || underWater);
+
+        JsonObject d = new JsonObject();
+        d.addProperty("fluid_id", canonicalFluid);
+        d.addProperty("flowing", flowing);
+        d.addProperty("under_water", underWater);
+        if (!eyeFluidId.isEmpty()) d.addProperty("eye_fluid", eyeFluidId);
+        d.addProperty("in_lava", inLava);
+        d.addProperty("bot_was_stationary", stationary);
+        d.addProperty("severe", severe);
+        d.addProperty("is_idle", passiveBranch);
+        d.addProperty("active_branch", activeBranch != null ? activeBranch : "idle");
+        d.addProperty("creative", creative);
+        JsonArray pos = new JsonArray();
+        pos.add(Math.round(bot.getX() * 10.0) / 10.0);
+        pos.add(Math.round(bot.getY() * 10.0) / 10.0);
+        pos.add(Math.round(bot.getZ() * 10.0) / 10.0);
+        d.add("pos", pos);
+
+        String summary = (stationary ? "Flooded by " : "Entered ") + canonicalFluid
+                + (flowing ? " (flowing)" : "")
+                + (underWater ? " — submerged" : "");
+        eventBus.publish("fluid_contact", summary, d);
+    }
+
+    void tickPlayerActionFeed(
+            CompanionServerPlayer bot,
+            dev.minefriend.MineFriendRuntime runtime,
+            long nowMs,
+            boolean brainEnabled,
+            boolean passiveBranch,
+            EventBusQueue eventBus
+    ) {
+        if (bot == null || runtime == null || eventBus == null || !brainEnabled || !eventBus.hadActiveWaiterWithin(90_000L)) {
+            return;
+        }
+        var snap = runtime.getPlayerActionFeed().snapshotForCompanionAt(
+                nowMs,
+                bot.getUUID(),
+                bot.serverLevel().dimension().location().toString(),
+                bot.getX(), bot.getY(), bot.getZ(),
+                lastActionFeedEmittedSeq,
+                30,
+                16.0,
+                6,
+                null
+        );
+        if (snap.entries().isEmpty()) {
+            pendingActionBatchStartMs = 0L;
+            return;
+        }
+        if (pendingActionBatchStartMs == 0L) {
+            pendingActionBatchStartMs = nowMs;
+        }
+        // 1.5s micro-batch debounce so rapid breaks/places coalesce cleanly
+        if ((nowMs - pendingActionBatchStartMs) < 1_500L) {
+            return;
+        }
+
+        java.util.TreeSet<String> distinctKinds = new java.util.TreeSet<>();
+        for (JsonObject eo : snap.entries()) {
+            distinctKinds.add(eo.get("kind").getAsString());
+        }
+        String sig = String.join(",", distinctKinds);
+        boolean isHighSalience = snap.hasHighSalience() || snap.minDist() <= 5.0 || !sig.equals(lastActionFeedKindSig);
+        long baseCooldownMs;
+        if (isHighSalience) {
+            baseCooldownMs = 6_000L;
+        } else {
+            long[] tiers = {8_000L, 20_000L, 45_000L};
+            baseCooldownMs = tiers[Math.min(actionFeedRepeatStreak, tiers.length - 1)];
+        }
+        if (!passiveBranch && !isHighSalience) {
+            baseCooldownMs *= 2L;
+        }
+        if (lastActionFeedEventMs > 0L && (nowMs - lastActionFeedEventMs) < baseCooldownMs) {
+            return;
+        }
+
+        lastActionFeedEmittedSeq = snap.maxSeq();
+        lastActionFeedEventMs = nowMs;
+        pendingActionBatchStartMs = 0L;
+        if (sig.equals(lastActionFeedKindSig) && !isHighSalience) {
+            actionFeedRepeatStreak = Math.min(2, actionFeedRepeatStreak + 1);
+        } else {
+            lastActionFeedKindSig = sig;
+            actionFeedRepeatStreak = 0;
+        }
+
+        JsonArray actionsArr = new JsonArray();
+        List<String> parts = new ArrayList<>(snap.entries().size());
+        for (JsonObject eo : snap.entries()) {
+            actionsArr.add(eo);
+            String actor = eo.get("actor").getAsString();
+            String kind = eo.get("kind").getAsString();
+            String target = eo.has("target") ? eo.get("target").getAsString() : "";
+            int cnt = eo.has("count") ? eo.get("count").getAsInt() : 1;
+            String fl = eo.has("fluid") ? (" [fluid=" + eo.get("fluid").getAsString() + "]") : "";
+            parts.add(actor + " " + kind + (cnt > 1 ? " x" + cnt : "") + (target.isEmpty() ? "" : " " + target) + fl);
+        }
+        JsonObject payload = new JsonObject();
+        payload.add("actions", actionsArr);
+        payload.addProperty("high_salience", isHighSalience);
+        payload.addProperty("min_dist", Math.round(snap.minDist() * 10.0) / 10.0);
+        eventBus.publish("friend_action", String.join("; ", parts), payload);
     }
 }

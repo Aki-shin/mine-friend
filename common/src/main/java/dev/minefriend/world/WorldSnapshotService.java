@@ -24,11 +24,15 @@ import net.minecraft.world.entity.projectile.Projectile;
 import net.minecraft.world.entity.projectile.ProjectileUtil;
 import net.minecraft.world.entity.projectile.ThrownEnderpearl;
 import net.minecraft.world.entity.projectile.ThrownExperienceBottle;
+import net.minecraft.world.entity.vehicle.Boat;
 import net.minecraft.world.inventory.InventoryMenu;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.LightLayer;
+import net.minecraft.world.level.material.FlowingFluid;
+import net.minecraft.world.level.material.FluidState;
+import net.minecraft.world.level.material.Fluids;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.entity.BlockEntity;
@@ -148,6 +152,13 @@ public final class WorldSnapshotService {
         self.addProperty("is_passenger", player.isPassenger());
         if (player.isPassenger() && player.getVehicle() != null) {
             self.addProperty("vehicle_type", BuiltInRegistries.ENTITY_TYPE.getKey(player.getVehicle().getType()).toString());
+        }
+        FluidState feetFluid = detectFeetFluidState(level, player);
+        String feetFluidId = canonicalFluidId(feetFluid);
+        boolean inWaterNow = player.isInWater();
+        self.addProperty("in_water", inWaterNow);
+        if (!feetFluidId.isEmpty()) {
+            self.addProperty("feet_fluid", feetFluidId);
         }
         self.addProperty("under_water", player.isUnderWater());
         self.addProperty("air_supply", player.getAirSupply());
@@ -468,12 +479,50 @@ public final class WorldSnapshotService {
         return PerceptionPolicy.hasExposedFaceLoaded(level, pos);
     }
 
+    public static String canonicalFluidId(FluidState fs) {
+        if (fs == null || fs.isEmpty()) return "";
+        var fluid = fs.getType() instanceof FlowingFluid ff ? ff.getSource() : fs.getType();
+        var key = BuiltInRegistries.FLUID.getKey(fluid);
+        return key != null ? key.toString() : "";
+    }
+
+    public static FluidState detectFeetFluidState(Level level, Entity entity) {
+        if (level == null || entity == null) return Fluids.EMPTY.defaultFluidState();
+        if (entity.getVehicle() instanceof Boat && !entity.isInWater() && !entity.isInLava()) {
+            return Fluids.EMPTY.defaultFluidState();
+        }
+        double minY = entity.getBoundingBox().minY;
+        BlockPos bp0 = entity.blockPosition();
+        BlockPos bp1 = BlockPos.containing(entity.getX(), entity.getY() + 0.15, entity.getZ());
+        for (BlockPos bp : new BlockPos[]{bp0, bp1}) {
+            if (!level.isLoaded(bp)) continue;
+            FluidState fs = level.getFluidState(bp);
+            if (!fs.isEmpty() && minY < bp.getY() + fs.getHeight(level, bp)) {
+                return fs;
+            }
+        }
+        return Fluids.EMPTY.defaultFluidState();
+    }
+
+    public static FluidState detectEyeFluidState(Level level, Entity entity) {
+        if (level == null || entity == null) return Fluids.EMPTY.defaultFluidState();
+        double eyeY = entity.getEyeY();
+        BlockPos eyeBp = BlockPos.containing(entity.getX(), eyeY, entity.getZ());
+        if (!level.isLoaded(eyeBp)) return Fluids.EMPTY.defaultFluidState();
+        FluidState fs = level.getFluidState(eyeBp);
+        if (!fs.isEmpty() && eyeY < eyeBp.getY() + fs.getHeight(level, eyeBp)) {
+            return fs;
+        }
+        return Fluids.EMPTY.defaultFluidState();
+    }
+
     public static boolean isFriendHoverOrCreativeFlying(Level level, Player friend) {
         if (level == null || friend == null || friend.level() != level) return false;
         if (friend.getAbilities().flying) return true;
         return !friend.onGround()
                 && !friend.onClimbable()
                 && !friend.isInWater()
+                && detectFeetFluidState(level, friend).isEmpty()
                 && !friend.isPassenger()
                 && !friend.isFallFlying()
                 && friend.getDeltaMovement().y >= -0.25

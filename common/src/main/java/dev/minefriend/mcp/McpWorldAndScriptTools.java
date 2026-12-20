@@ -178,8 +178,15 @@ final class McpWorldAndScriptTools {
                 && diff.getAsJsonObject("motion").has("task_age_sec")
                 && diff.getAsJsonObject("motion").get("task_age_sec").isJsonPrimitive()
                 && diff.getAsJsonObject("motion").get("task_age_sec").getAsDouble() >= 0.05;
+        boolean hasSignificantFiltered = false;
+        for (String fk : filteredOutTypes.keySet()) {
+            if (!"friend_action".equals(fk)) {
+                hasSignificantFiltered = true;
+                break;
+            }
+        }
         boolean cheapIdleTimeout = !includeFull && batch.isEmpty() && !hasDiffChanges && actArr.isEmpty()
-                && !morePending && droppedSinceLastWait == 0 && filteredOutTypes.isEmpty()
+                && !morePending && droppedSinceLastWait == 0 && !hasSignificantFiltered
                 && !firstSnapshot && !snapUnavailable && !hasActiveTaskMotion;
         if (cheapIdleTimeout) {
             JsonObject minimal = new JsonObject();
@@ -196,6 +203,24 @@ final class McpWorldAndScriptTools {
             }
             payload = minimal;
         } else {
+            // Attach passive Layer-1 friend_recent_actions (<=6 collapsed, <=24m, witnessed at capture time)
+            // without ever breaking cheapIdleTimeout by itself.
+            if (comp != null && comp.hasLivingCompanion() && runtime != null && dt != null) {
+                var bot = comp.getCompanion();
+                long prevActionSeq = dt.getMaxFriendActionSeq(diffCursor);
+                var actSnap = runtime.getPlayerActionFeed().snapshotForCompanion(
+                        bot.getUUID(),
+                        bot.serverLevel().dimension().location().toString(),
+                        bot.getX(), bot.getY(), bot.getZ(),
+                        prevActionSeq, 30, 24.0, 6, null
+                );
+                if (!actSnap.entries().isEmpty() && diff != null) {
+                    JsonArray fra = new JsonArray();
+                    for (JsonObject eo : actSnap.entries()) fra.add(eo);
+                    diff.add("friend_recent_actions", fra);
+                    dt.advanceFriendActionSeq(diffCursor, actSnap.maxSeq());
+                }
+            }
             payload.add("recent_activity_log", actArr);
             payload.add("state_diff", diff);
 
@@ -1132,7 +1157,7 @@ final class McpWorldAndScriptTools {
                 for (String sk : new String[]{
                         "pos", "health", "food", "armor_value", "xp_level", "game_mode", "is_creative", "may_fly", "flying",
                         "on_ground", "height_above_ground", "in_lava", "on_fire",
-                        "is_passenger", "external_container_open", "main_hand_durability", "under_water", "air_supply",
+                        "is_passenger", "external_container_open", "main_hand_durability", "in_water", "feet_fluid", "under_water", "air_supply",
                         "block_light", "sky_light", "active_effects", "last_damage"
                 }) {
                     if (self.has(sk)) s.add(sk, self.get(sk));
@@ -1191,7 +1216,7 @@ final class McpWorldAndScriptTools {
                         "pos", "health", "max_health", "food", "main_hand", "off_hand", "armor",
                         "armor_value", "xp_level", "game_mode", "is_creative", "may_fly", "flying",
                         "on_ground", "height_above_ground", "in_lava", "on_fire", "is_passenger", "external_container_open",
-                        "main_hand_durability", "under_water", "air_supply", "block_light", "sky_light",
+                        "main_hand_durability", "in_water", "feet_fluid", "under_water", "air_supply", "block_light", "sky_light",
                         "active_effects", "last_damage"
                 }) {
                     if (srcSelf.has(sk)) compactSelf.add(sk, srcSelf.get(sk));

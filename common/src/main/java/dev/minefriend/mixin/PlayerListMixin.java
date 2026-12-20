@@ -47,4 +47,14 @@ public abstract class PlayerListMixin {
             MineFriendRuntime.getInstance().onServerSystemMessage(getServer(), message, bypassHiddenChat);
         }
     }
+
+    @Inject(
+            method = "remove(Lnet/minecraft/server/level/ServerPlayer;)V",
+            at = @At("HEAD")
+    )
+    private void minefriend$onServerPlayerRemove(ServerPlayer player, CallbackInfo ci) {
+        if (player != null) {
+            MineFriendRuntime.getInstance().onServerPlayerLoggedOut(player.getUUID());
+        }
+    }
 }

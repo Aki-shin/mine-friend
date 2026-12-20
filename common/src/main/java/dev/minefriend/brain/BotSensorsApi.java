@@ -767,6 +767,30 @@ public final class BotSensorsApi {
         }
     }
 
+    /**
+     * Returns compact JSON array of recent real human player actions witnessed by this companion
+     * within {@code maxAgeSec} (1..30) and {@code maxDist} (1..24m). Always returns valid JSON ("[]" when empty).
+     */
+    public String getRecentPlayerActionsJson(int maxAgeSec, double maxDist) {
+        if (state.player == null || state.level == null || state.runtime == null) {
+            return "[]";
+        }
+        try {
+            var snap = state.runtime.getPlayerActionFeed().snapshotForCompanion(
+                    state.player.getUUID(),
+                    state.level.dimension().location().toString(),
+                    state.player.getX(), state.player.getY(), state.player.getZ(),
+                    0L, maxAgeSec, maxDist, 12, null
+            );
+            if (snap.entries().isEmpty()) return "[]";
+            JsonArray arr = new JsonArray();
+            for (JsonObject eo : snap.entries()) arr.add(eo);
+            return BridgeTickState.COMPACT_GSON.toJson(arr);
+        } catch (Throwable ignored) {
+            return "[]";
+        }
+    }
+
     public boolean canPlaceInContainerSlot(int containerSlotIndex, int playerInvSlot) {
         if (state.player == null || state.player.containerMenu == null) return false;
         var slots = state.player.containerMenu.slots;

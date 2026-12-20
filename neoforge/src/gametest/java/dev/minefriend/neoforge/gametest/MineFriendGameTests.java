@@ -721,4 +721,59 @@ public final class MineFriendGameTests {
             removeTestBot(helper, tb);
         }
     }
+
+    @GameTest(template = "empty_11x11", timeoutTicks = 100)
+    public static void canonicalFluidDetectionHandlesFlowingSoulSandAndBoat(GameTestHelper helper) {
+        fillStoneFloor(helper, 1, 9, 1, 1, 9);
+        // Pool with flowing water
+        BlockPos waterRel = new BlockPos(5, 2, 5);
+        helper.setBlock(waterRel, Blocks.WATER);
+        BlockPos flowingRel = new BlockPos(6, 2, 5);
+        helper.setBlock(flowingRel, Blocks.WATER.defaultBlockState().setValue(
+                net.minecraft.world.level.block.LiquidBlock.LEVEL, 3));
+        // Soul sand underwater (base of bubble column)
+        BlockPos soulRel = new BlockPos(4, 1, 5);
+        helper.setBlock(soulRel, Blocks.SOUL_SAND);
+        helper.setBlock(new BlockPos(4, 2, 5), Blocks.WATER);
+
+        TestBot tb = spawnTestBot(helper, 5.5, 2.0, 5.5);
+        try {
+            ServerLevel level = helper.getLevel();
+            var stillId = dev.minefriend.world.WorldSnapshotService.canonicalFluidId(
+                    level.getFluidState(helper.absolutePos(waterRel)));
+            var flowId = dev.minefriend.world.WorldSnapshotService.canonicalFluidId(
+                    level.getFluidState(helper.absolutePos(flowingRel)));
+            helper.assertTrue("minecraft:water".equals(stillId) && "minecraft:water".equals(flowId),
+                    "Flowing and source water must canonicalize to minecraft:water (still=" + stillId + ", flow=" + flowId + ")");
+
+            // Feet in water -> detects minecraft:water
+            var feetFs = dev.minefriend.world.WorldSnapshotService.detectFeetFluidState(level, tb.player());
+            helper.assertTrue("minecraft:water".equals(dev.minefriend.world.WorldSnapshotService.canonicalFluidId(feetFs)),
+                    "Bot standing in water must report feet_fluid=minecraft:water");
+
+            // Bot standing on soul sand underwater -> still detects minecraft:water
+            Vec3 soulPos = helper.absoluteVec(new Vec3(4.5, 1.875, 5.5));
+            tb.player().teleportTo(level, soulPos.x, soulPos.y, soulPos.z, 0f, 0f);
+            var soulFs = dev.minefriend.world.WorldSnapshotService.detectFeetFluidState(level, tb.player());
+            helper.assertTrue("minecraft:water".equals(dev.minefriend.world.WorldSnapshotService.canonicalFluidId(soulFs)),
+                    "Bot standing on submerged soul sand must still report feet_fluid=minecraft:water");
+
+            // Riding a dry boat above water -> feet_fluid must be empty
+            net.minecraft.world.entity.vehicle.Boat boat = new net.minecraft.world.entity.vehicle.Boat(
+                    EntityType.BOAT, level);
+            Vec3 boatPos = helper.absoluteVec(new Vec3(5.5, 2.6, 5.5));
+            boat.setPos(boatPos.x, boatPos.y, boatPos.z);
+            level.addFreshEntity(boat);
+            tb.player().startRiding(boat, true);
+            var boatFs = dev.minefriend.world.WorldSnapshotService.detectFeetFluidState(level, tb.player());
+            helper.assertTrue(boatFs.isEmpty(),
+                    "Bot riding a dry boat must NOT report feet_fluid");
+            tb.player().stopRiding();
+            boat.discard();
+
+            helper.succeed();
+        } finally {
+            removeTestBot(helper, tb);
+        }
+    }
 }
